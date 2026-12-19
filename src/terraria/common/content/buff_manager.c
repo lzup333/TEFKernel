@@ -40,8 +40,6 @@
 #include "internal/terraria/android/content/buff_pe_patch.h"
 #endif
 
-#define BUFF_ACTIVE_MAX 32
-
 tefstd_vector_t g_terraria_buff_registry;
 
 static patch_handle_t f_player_buff_type = PATCH_NULL;
@@ -72,13 +70,6 @@ static patch_handle_t m_from_language_key = PATCH_NULL;
 /* 是否已扩容，避免重复扩容 */
 static bool g_buff_cache_expanded = false;
 
-typedef struct {
-    patch_handle_t player;   // 玩家对象（不持有；桌面版每次取值是新的 GCHandle，不能用于比较）
-    int who;                 // whoAmI：跨平台稳定的玩家身份
-    int buff_id;             // runtime_id
-    int time;                // 剩余帧数
-} active_buff_t;
-
 /* 桌面版每次从这里拿到的对象句柄都不同，所以一律用 whoAmI 判断“同一个玩家”。 */
 static int player_who(patch_handle_t player) {
     if (player == PATCH_NULL || f_player_who_am_i == PATCH_NULL) return -1;
@@ -88,9 +79,6 @@ static int player_who(patch_handle_t player) {
     memcpy(&who, buf, sizeof(who));
     return who;
 }
-
-static active_buff_t g_active[BUFF_ACTIVE_MAX];
-static int g_active_count;
 
 static void buff_ensure_player_immune(patch_handle_t player);
 
@@ -219,17 +207,6 @@ bool terraria_buff_manager_register_buff(terraria_buff_handle_t *buff_handle) {
     return tefstd_vector_push_back(&g_terraria_buff_registry, &buff_handle);
 }
 
-static void clear_active_of(const int runtime_id) {
-    for (int i = 0; i < g_active_count;) {
-        if (g_active[i].buff_id == runtime_id) {
-            g_active[i] = g_active[g_active_count - 1];
-            g_active_count--;
-        } else {
-            i++;
-        }
-    }
-}
-
 bool terraria_buff_manager_unregister_buff_by_id(const int runtime_id) {
     if (runtime_id < 0)
         return false;
@@ -240,7 +217,6 @@ bool terraria_buff_manager_unregister_buff_by_id(const int runtime_id) {
         if (!pp || !*pp)
             continue;
         if ((*pp)->runtime_id == runtime_id) {
-            clear_active_of(runtime_id);
             const bool removed =
                     tefstd_vector_erase(&g_terraria_buff_registry, i, NULL);
             if (removed)
@@ -260,8 +236,6 @@ bool terraria_buff_manager_unregister_buff(terraria_buff_handle_t *buff_handle) 
                 tefstd_vector_at(&g_terraria_buff_registry, i);
         if (!pp || *pp != buff_handle)
             continue;
-        if ((*pp)->runtime_id >= 0)
-            clear_active_of((*pp)->runtime_id);
         const bool removed =
                 tefstd_vector_erase(&g_terraria_buff_registry, i, NULL);
         if (removed && g_ids_assigned)
@@ -666,18 +640,6 @@ void terraria_buff_manager_raise_count(void) {
     if (custom <= 0 || base <= 0) return;
     buff_raise_count(base + custom);
 #endif
-}
-
-/* ------------------------------------------------------------------ */
-/* 活跃 Buff                                                           */
-/* ------------------------------------------------------------------ */
-
-static active_buff_t *find_active(patch_handle_t player, const int runtime_id) {
-    const int who = player_who(player);
-    for (int i = 0; i < g_active_count; ++i)
-        if (g_active[i].who == who && g_active[i].buff_id == runtime_id)
-            return &g_active[i];
-    return NULL;
 }
 
 int terraria_buff_manager_add(terraria_buff_handle_t *buff_handle, patch_handle_t player,
@@ -1573,5 +1535,4 @@ void terraria_buff_manager_destroy(void) {
         h_player_update = PATCH_HOOK_INVALID_ID;
     }
     tefstd_vector_destroy(&g_terraria_buff_registry);
-    g_active_count = 0;
 }
