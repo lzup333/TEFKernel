@@ -1154,6 +1154,31 @@ static void add_buff_postfix(patch_handle_t this, void **args, void *result,
 /* 图标                                                                */
 /* ------------------------------------------------------------------ */
 
+static patch_handle_t buff_create_placeholder(patch_handle_t texture_class) {
+    enum { size = 32, stride = size * 4 };
+    /* buff_placeholder.png 的 RGBA 像素。 */
+    static const unsigned char pixels[size * stride] = {
+#include "buff_placeholder.inc"
+    };
+    unsigned char rgba[sizeof(pixels)];
+    for (size_t row = 0; row < size; ++row) {
+#if defined(__ANDROID__)
+        const size_t source_row = size - 1 - row;
+#else
+        const size_t source_row = row;
+#endif
+        memcpy(rgba + row * stride, pixels + source_row * stride, stride);
+    }
+
+    patch_handle_t texture = terraria_texture2d_create(
+            size, size, TEXTURE_FORMAT_RGBA32, rgba, sizeof(rgba));
+    if (!patchlib_is_valid(texture)) return PATCH_NULL;
+
+    patch_handle_t asset = terraria_asset_create(texture_class, texture);
+    patchlib_free(texture);
+    return asset;
+}
+
 void terraria_buff_manager_init_texture2d(void) {
     TEKLOG_INFO("buff textures: enter");
     const size_t count = tefstd_vector_size(&g_terraria_buff_registry);
@@ -1163,6 +1188,8 @@ void terraria_buff_manager_init_texture2d(void) {
      * 再把自定义 ID 对应的 Asset 写进去。 */
     patch_handle_t textures = PATCH_NULL;
     patch_handle_t fallback = PATCH_NULL;
+    patch_handle_t placeholder = PATCH_NULL;
+    bool placeholder_attempted = false;
     const int base = terraria_buff_id_get_count();
     const int total = base + (int) count;
     if (patchlib_is_valid(f_texture_buff)) {
@@ -1181,7 +1208,10 @@ void terraria_buff_manager_init_texture2d(void) {
                                 len, total);
                 }
             }
-            patchlib_array_at(textures, 0, &fallback);
+            /* 槽 0 对应无 Buff，原版不保证加载图标。用铁皮作为占位。 */
+            const size_t ironskin_id = 5;
+            if (ironskin_id < patchlib_array_length(textures))
+                patchlib_array_at(textures, ironskin_id, &fallback);
         }
     }
 
@@ -1209,15 +1239,31 @@ void terraria_buff_manager_init_texture2d(void) {
                 owned_asset = terraria_asset_create(tex2d_cls, h->texture);
                 if (patchlib_is_valid(owned_asset)) use = owned_asset;
             }
-            if (!patchlib_is_valid(use)) use = fallback;
-            if (patchlib_is_valid(use))
-                patchlib_array_set(textures, (size_t) h->runtime_id, &use);
+            if (!patchlib_is_valid(use)) {
+                use = fallback;
+                if (!placeholder_attempted && patchlib_is_valid(tex2d_cls)) {
+                    placeholder_attempted = true;
+                    placeholder = buff_create_placeholder(tex2d_cls);
+                    if (patchlib_is_valid(placeholder))
+                        TEKLOG_INFO("buff textures: using embedded Buff placeholder");
+                    else
+                        TEKLOG_WARN("buff textures: embedded Buff placeholder unavailable, using Ironskin");
+                }
+                if (patchlib_is_valid(placeholder)) use = placeholder;
+            }
+            if (patchlib_is_valid(use) &&
+                patchlib_array_set(textures, (size_t) h->runtime_id, &use)) {
+                ++done;
+            } else {
+                TEKLOG_WARN("buff textures: no icon installed for %s (id=%d)",
+                            h->internal_name, h->runtime_id);
+            }
             if (patchlib_is_valid(owned_asset)) patchlib_free(owned_asset);
         }
-        if (h->texture != PATCH_NULL) done++;
     }
     patchlib_free(textures);
     patchlib_free(fallback);
+    patchlib_free(placeholder);
     TEKLOG_INFO("buff textures: %d/%zu set, TextureAssets.Buff -> %d",
                 done, count, total);
 }
