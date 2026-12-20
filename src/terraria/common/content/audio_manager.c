@@ -31,6 +31,7 @@
 #include "internal/log.h"
 #include "tefstd/vector.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -140,7 +141,8 @@ static void tef_audio_callback(ma_device *dev, void *out, const void *in,
 
     memset(dst, 0, (size_t)frame_count * out_channels * sizeof(float));
 
-    if (!g_voices_ready) return;
+    /* 注销与混音共用锁，确保注销返回后音频线程不再读取素材。 */
+    if (mtx_trylock(&g_sources_mtx) != thrd_success) return;
 
     for (size_t i = 0; i < TEF_AUDIO_MAX_VOICES; ++i) {
         tef_voice_t *v = &g_voices[i];
@@ -151,10 +153,13 @@ static void tef_audio_callback(ma_device *dev, void *out, const void *in,
             continue;
         }
         if (!atomic_load_explicit(&v->ready, memory_order_acquire)) continue;
-        if (atomic_load_explicit(&v->stop_requested, memory_order_relaxed) ||
-            atomic_load_explicit(&v->paused, memory_order_relaxed)) {
+        if (atomic_load_explicit(&v->stop_requested, memory_order_relaxed)) {
+            v->audio = NULL;
+            atomic_store_explicit(&v->state, VOICE_FREE, memory_order_release);
             continue;
         }
+        if (atomic_load_explicit(&v->paused, memory_order_relaxed))
+            continue;
 
         terraria_audio_t *a = v->audio;
         if (!a || !a->pcm_data || a->pcm_frames == 0) {
@@ -206,6 +211,8 @@ static void tef_audio_callback(ma_device *dev, void *out, const void *in,
             atomic_store_explicit(&v->current_pos, pos, memory_order_relaxed);
         }
     }
+
+    mtx_unlock(&g_sources_mtx);
 
     const size_t total_out = (size_t)frame_count * out_channels;
     for (size_t k = 0; k < total_out; ++k) {
@@ -297,6 +304,51 @@ static int tef_alloc_voice_slot(void) {
  * 公开 API
  * ------------------------------------------------------------------------- */
 
+terraria_audio_t *terraria_audio_manager_decode(const void *data, size_t size,
+                                                 bool looping, float volume) {
+    if (!data || size == 0) return NULL;
+
+    ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_uint64 frames = 0;
+    void *pcm = NULL;
+    if (ma_decode_memory(data, size, &config, &frames, &pcm) != MA_SUCCESS)
+        return NULL;
+
+    if (!pcm || frames == 0 || config.channels == 0 || config.channels > INT_MAX ||
+        config.sampleRate == 0 || config.sampleRate > INT_MAX) {
+        ma_free(pcm, NULL);
+        return NULL;
+    }
+
+    terraria_audio_t *audio = calloc(1, sizeof(*audio));
+    if (!audio) {
+        ma_free(pcm, NULL);
+        return NULL;
+    }
+
+    audio->sample_rate = (int)config.sampleRate;
+    audio->channels = (int)config.channels;
+    audio->format = ma_format_f32;
+    audio->pcm_data = pcm;
+    audio->pcm_frames = frames;
+    audio->looping = looping;
+    audio->volume = volume;
+    if (!terraria_audio_manager_register(audio)) {
+        ma_free(pcm, NULL);
+        free(audio);
+        return NULL;
+    }
+    return audio;
+}
+
+void terraria_audio_manager_free_decoded(terraria_audio_t *audio) {
+    if (!audio) return;
+
+    terraria_audio_manager_unregister(audio);
+    ma_free((void *)audio->pcm_data, NULL);
+    free(audio);
+}
+
 bool terraria_audio_manager_register(terraria_audio_t *audio) {
     if (!audio || !audio->pcm_data || audio->pcm_frames == 0) return false;
     if (audio->sample_rate <= 0 || audio->channels <= 0) return false;
@@ -318,9 +370,14 @@ bool terraria_audio_manager_register(terraria_audio_t *audio) {
 bool terraria_audio_manager_unregister(terraria_audio_t *audio) {
     if (!audio || !g_sources_ready) return false;
 
-    terraria_audio_manager_stop_all(audio);
-
     mtx_lock(&g_sources_mtx);
+    for (size_t i = 0; i < TEF_AUDIO_MAX_VOICES; ++i) {
+        tef_voice_t *voice = &g_voices[i];
+        if (voice->audio == audio) {
+            voice->audio = NULL;
+            atomic_store_explicit(&voice->state, VOICE_FREE, memory_order_release);
+        }
+    }
     const int idx = tef_find_source(audio);
     if (idx < 0) {
         mtx_unlock(&g_sources_mtx);
@@ -481,6 +538,7 @@ int terraria_audio_manager_play_at(terraria_audio_t *audio, float volume,
     if (!audio)
         return -1;
 
+    if (volume < 0.0f) volume = audio->volume;
     if (x >= 0.0f && y >= 0.0f) {
         float cx = 0.0f, cy = 0.0f;
         if (tef_audio_camera_center(&cx, &cy)) {
@@ -539,6 +597,7 @@ bool terraria_audio_manager_is_playing(const int voice_id) {
 
 void terraria_audio_manager_stop_all(terraria_audio_t *audio) {
     if (!audio || !g_voices_ready) return;
+    mtx_lock(&g_sources_mtx);
     for (size_t i = 0; i < TEF_AUDIO_MAX_VOICES; ++i) {
         tef_voice_t *v = &g_voices[i];
         if (atomic_load_explicit(&v->state, memory_order_acquire) == VOICE_ACTIVE &&
@@ -546,6 +605,7 @@ void terraria_audio_manager_stop_all(terraria_audio_t *audio) {
             atomic_store_explicit(&v->stop_requested, 1, memory_order_relaxed);
         }
     }
+    mtx_unlock(&g_sources_mtx);
 }
 
 void terraria_audio_manager_set_master_volume(const float volume) {

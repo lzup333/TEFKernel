@@ -202,9 +202,8 @@ target_include_directories(miniaudio_config INTERFACE
         ${CMAKE_CURRENT_SOURCE_DIR}/libs/miniaudio
 )
 
-# 禁用解码、编码、高级引擎、资源管理器、生成器；不要定义 MA_NO_THREADING
+# 禁用编码、高级引擎、资源管理器、生成器；不要定义 MA_NO_THREADING
 target_compile_definitions(miniaudio_config INTERFACE
-        MA_NO_DECODING
         MA_NO_ENCODING
         MA_NO_ENGINE
         MA_NO_RESOURCE_MANAGER

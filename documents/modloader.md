@@ -815,3 +815,10 @@ static ml_result_t load_mod(mod_manifest_t* manifest) {
 - `terraria_content_get(kind, runtime_id, &info)` 按类型和运行时 ID 反查包名和内部名。
 
 查询在游戏线程执行。内容注册后、ID 分配前也能按名查到，这时 `info.runtime_id` 为负数。返回的名称指针在注销后失效，需要长期保存时请复制字符串。
+
+### 加载音频文件
+
+引入 `terraria/content/audio_manager.h`，把完整的 WAV、MP3 或 FLAC 文件数据传给
+`terraria_audio_manager_decode(data, size, looping, volume)`。返回音源后即可释放输入缓冲区。
+用 `terraria_audio_manager_play` 或 `terraria_audio_manager_play_at` 播放。使用完毕后，
+调用 `terraria_audio_manager_free_decoded` 停止播放并释放音源。解码失败返回 `NULL`。

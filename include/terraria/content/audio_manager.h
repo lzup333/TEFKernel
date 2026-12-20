@@ -32,6 +32,7 @@
 #define TEFKERNEL_AUDIO_MANAGER_H
 
 #include "../../tef_api.h"
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -116,6 +117,17 @@ typedef struct terraria_audio_t {
 } terraria_audio_t;
 
 /**
+ * 从完整文件数据解码并登记音源。支持当前构建启用的 miniaudio 解码器。
+ * 输入缓冲区在调用返回后即可释放。失败返回 NULL。
+ * 返回的音源只能用 terraria_audio_manager_free_decoded 释放。
+ */
+DEFINE_FUNCTION(terraria_audio_t *, terraria_audio_manager_decode,
+                const void *data, size_t size, bool looping, float volume)
+
+/* 安全停止播放、注销并释放解码音源。NULL 为空操作。 */
+DEFINE_FUNCTION(void, terraria_audio_manager_free_decoded, terraria_audio_t *audio)
+
+/**
  * @brief 登记一个音源，使其可被 #terraria_audio_manager_play 使用。
  *
  * @param audio 音源指针；必须非空且字段合法：
@@ -142,14 +154,7 @@ DEFINE_FUNCTION(bool, terraria_audio_manager_register, terraria_audio_t *audio)
  *
  * @return 若该音源确实在登记表中（已移除）返回 `true`；未找到或参数非法返回 `false`。
  *
- * @warning
- *   本函数内部调用 #terraria_audio_manager_stop_all（仅设置停止标志），
- *   **不会等待音频回调线程真正回收 voice**。由于回调线程直接读取
- *   `audio->pcm_data`，若调用方在 unregister 返回后立即释放音源内存，
- *   可能与仍在进行的那一次回调产生**数据竞争 / 悬垂指针**。
- *   安全做法：unregister 后轮询相关 voice 的
- *   #terraria_audio_manager_is_playing 直到为 false，或延迟一段时间再释放
- *   音源内存；也可在释放前调用 #terraria_audio_manager_shutdown。
+ * 返回后，音频线程不再访问该音源。调用方应先停止提交该音源的新播放请求。
  *
  * @note 线程安全。
  */
