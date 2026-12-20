@@ -51,6 +51,7 @@ static bool g_ids_assigned = false;
  * 资源初始化完成后再写 TextureAssets.Acc*，否则会触发磁盘加载。 */
 static bool g_accessory_assets_loaded = false;
 static void apply_pending_accessories_now(void);
+static void install_wing_stats_hook(void);
 
 static patch_handle_t item_id_count;
 static terraria_item_handle_t unknown_item;
@@ -810,6 +811,155 @@ static void start_actual_use_postfix(patch_handle_t this, void **args, void *res
     TEKLOG_DEBUG("item use: type=%d", item_type);
     if ((*pp)->item_ops.use)
         (*pp)->item_ops.use(*pp, this, item);
+}
+
+typedef struct equip_effect_entry {
+    terraria_item_handle_t *head, *body, *legs;
+    terraria_equip_effect_fn effect;
+    struct equip_effect_entry *next;
+} equip_effect_entry;
+
+static equip_effect_entry *g_equip_effects;
+static patch_handle_t m_effective_armor, m_expert_mode, f_expert_only, f_player_dead;
+static bool g_equip_effect_hook, g_armor_effect_hook;
+
+static void remove_equip_effects(terraria_item_handle_t *item) {
+    for (equip_effect_entry **p = &g_equip_effects; *p;) {
+        equip_effect_entry *e = *p;
+        if (e->head == item || e->body == item || e->legs == item) {
+            *p = e->next;
+            free(e);
+        } else {
+            p = &e->next;
+        }
+    }
+}
+
+static bool set_equip_effect(terraria_item_handle_t *head, terraria_item_handle_t *body,
+                             terraria_item_handle_t *legs, terraria_equip_effect_fn effect) {
+    if (!head) return false;
+    if (effect) {
+        bool found_head = false, found_body = !body, found_legs = !legs;
+        for (size_t i = 0; i < tefstd_vector_size(&g_terraria_item_registry); ++i) {
+            terraria_item_handle_t *item = *(terraria_item_handle_t **)tefstd_vector_at(
+                    &g_terraria_item_registry, i);
+            found_head |= item == head;
+            found_body |= item == body;
+            found_legs |= item == legs;
+        }
+        if (!found_head || !found_body || !found_legs) return false;
+    }
+    equip_effect_entry **p = &g_equip_effects;
+    while (*p && ((*p)->head != head || (*p)->body != body || (*p)->legs != legs))
+        p = &(*p)->next;
+    if (!effect) {
+        if (*p) {
+            equip_effect_entry *e = *p;
+            *p = e->next;
+            free(e);
+        }
+        return true;
+    }
+    if (*p) {
+        (*p)->effect = effect;
+        return true;
+    }
+    *p = malloc(sizeof(**p));
+    if (!*p) return false;
+    **p = (equip_effect_entry){head, body, legs, effect, NULL};
+    return true;
+}
+
+bool terraria_item_manager_set_equip_effect(terraria_item_handle_t *item,
+                                            terraria_equip_effect_fn effect) {
+    return (!effect || g_equip_effect_hook) && set_equip_effect(item, NULL, NULL, effect);
+}
+
+bool terraria_item_manager_set_armor_effect(terraria_item_handle_t *head,
+                                            terraria_item_handle_t *body,
+                                            terraria_item_handle_t *legs,
+                                            terraria_equip_effect_fn effect) {
+    return body && legs && (!effect || g_armor_effect_hook) &&
+           set_equip_effect(head, body, legs, effect);
+}
+
+static bool can_apply_equip_effect(patch_handle_t item, int *type) {
+    bool expert_only = false, expert = false;
+    if (!patchlib_is_valid(item)) return false;
+    patchlib_field_get_value(f_type, item, type);
+    if (*type <= 0) return false;
+    patchlib_field_get_value(f_expert_only, item, &expert_only);
+    if (expert_only)
+        patchlib_method_invoke_args(m_expert_mode, PATCH_NULL, &expert, NULL);
+    return !expert_only || expert;
+}
+
+static bool equip_player_alive(patch_handle_t player) {
+    bool dead = true;
+    patchlib_field_get_value(f_player_dead, player, &dead);
+    return !dead;
+}
+
+static void equip_effect_postfix(patch_handle_t player, void **args, void *result,
+                                const patch_method_signature_t *sig) {
+    (void)result;
+    (void)sig;
+    if (!g_equip_effects || !args || !args[1] || !equip_player_alive(player)) return;
+    patch_handle_t item = *(patch_handle_t *)args[1];
+    int type = 0;
+    if (!can_apply_equip_effect(item, &type)) return;
+    for (equip_effect_entry *e = g_equip_effects; e; e = e->next) {
+        if (!e->body && e->head->runtime_id == type) {
+            e->effect(player, item);
+            break;
+        }
+    }
+}
+
+static void armor_effect_postfix(patch_handle_t player, void **args, void *result,
+                                const patch_method_signature_t *sig) {
+    (void)args;
+    (void)result;
+    (void)sig;
+    equip_effect_entry *e = g_equip_effects;
+    while (e && !e->body) e = e->next;
+    if (!e || !equip_player_alive(player)) return;
+    patch_handle_t items[3] = {PATCH_NULL};
+    int types[3] = {0};
+    for (int slot = 0; slot < 3; ++slot) {
+        void *argv[] = {&slot};
+        if (!patchlib_method_invoke_args(m_effective_armor, player, &items[slot], argv) ||
+            !can_apply_equip_effect(items[slot], &types[slot])) goto cleanup;
+    }
+    for (; e; e = e->next) {
+        if (e->body && e->head->runtime_id == types[0] &&
+            e->body->runtime_id == types[1] && e->legs->runtime_id == types[2]) {
+            e->effect(player, items[0]);
+            break;
+        }
+    }
+cleanup:
+    for (int slot = 0; slot < 3; ++slot) patchlib_free(items[slot]);
+}
+
+static void install_equip_effect_hooks(patch_handle_t item_class) {
+    patch_scope {
+        patch_own(player, patchlib_type_get_type("Terraria", "Player"));
+        patch_own(main, patchlib_type_get_type("Terraria", "Main"));
+        m_expert_mode = patchlib_type_get_method_by_param_count(main, "get_expertMode", 0);
+        f_expert_only = patchlib_type_get_field(item_class, "expertOnly");
+        f_player_dead = patchlib_type_get_field(player, "dead");
+        if (!patchlib_is_valid(m_expert_mode) || !patchlib_is_valid(f_expert_only) ||
+            !patchlib_is_valid(f_player_dead)) break;
+        patch_own(equip, patchlib_type_get_method_by_param_count(player, "ApplyEquipFunctional", 2));
+        patch_own(armor, patchlib_type_get_method_by_param_count(player, "UpdateArmorSets", 1));
+        m_effective_armor = patchlib_type_get_method_by_param_count(player, "GetEffectiveArmor", 1);
+        g_equip_effect_hook = patchlib_is_valid(equip) &&
+            patchlib_install_prepost_hook(equip, NULL, equip_effect_postfix) != PATCH_HOOK_INVALID_ID;
+        g_armor_effect_hook = patchlib_is_valid(armor) && patchlib_is_valid(m_effective_armor) &&
+            patchlib_install_prepost_hook(armor, NULL, armor_effect_postfix) != PATCH_HOOK_INVALID_ID;
+    }
+    TEKLOG_INFO("item effects: accessory=%d armor=%d", g_equip_effect_hook, g_armor_effect_hook);
 }
 
 static void get_item_name_postfix(patch_handle_t this, void **args,
@@ -1857,6 +2007,8 @@ void terraria_item_manager_init() {
             patchlib_type_get_method_by_param_count(item_class, "SetDefaults", 2);
 
     patchlib_install_prepost_hook(set_defaults, NULL, set_defaults_postfix);
+    install_equip_effect_hooks(item_class);
+    install_wing_stats_hook();
 
     {
         patch_handle_t t_player = patchlib_type_get_type("Terraria", "Player");
@@ -2072,6 +2224,7 @@ bool terraria_item_manager_unregister_item_by_id(const int runtime_id) {
         if (!pp || !*pp)
             continue;
         if ((*pp)->runtime_id == runtime_id) {
+            remove_equip_effects(*pp);
             prefix_decl_remove(*pp);
             const bool removed =
                     tefstd_vector_erase(&g_terraria_item_registry, i, NULL);
@@ -2095,6 +2248,7 @@ bool terraria_item_manager_unregister_item(terraria_item_handle_t *item_handle) 
                 tefstd_vector_at(&g_terraria_item_registry, i);
         if (!pp || *pp != item_handle)
             continue;
+        remove_equip_effects(item_handle);
         prefix_decl_remove(item_handle);
         const bool removed =
                 tefstd_vector_erase(&g_terraria_item_registry, i, NULL);
@@ -2915,23 +3069,26 @@ typedef struct {
     const char *slot;
     const char *texture_field;
     const char *armor_class;
-    int template_index;      /* 复制哪一项的 Sets 数据（-1 = 不复制） */
 } accessory_slot_t;
 
 static const accessory_slot_t g_accessory_slots[] = {
-    {"back",    "AccBack",    "Back",    -1},
-    {"front",   "AccFront",   "Front",   -1},
-    {"neck",    "AccNeck",    "Neck",    -1},
-    {"face",    "AccFace",    "Face",    -1},
-    {"handOn",  "AccHandsOn", "HandOn",  -1},
-    {"handOff", "AccHandsOff","HandOff", -1},
-    {"waist",   "AccWaist",   "Waist",   -1},
-    {"shield",  "AccShield",  "Shield",  -1},
-    {"wing",    "Wings",      "Wing",    46},  /* 默认复制雏翼 CreativeWings */
+    {"head",    "ArmorHead",   "Head"},
+    {"body",    "ArmorBody",   "Body"},
+    {"leg",     "ArmorLeg",    "Legs"},
+    {"back",    "AccBack",     "Back"},
+    {"front",   "AccFront",    "Front"},
+    {"neck",    "AccNeck",     "Neck"},
+    {"face",    "AccFace",     "Face"},
+    {"handOn",  "AccHandsOn",  "HandOn"},
+    {"handOff", "AccHandsOff", "HandOff"},
+    {"waist",   "AccWaist",    "Waist"},
+    {"shield",  "AccShield",   "Shield"},
+    {"wing",    "Wings",       "Wing"},
 };
 
 static const accessory_slot_t *find_accessory_slot(const char *slot) {
     if (!slot) return NULL;
+    if (strcmp(slot, "legs") == 0) slot = "leg";
     for (size_t i = 0; i < sizeof(g_accessory_slots) / sizeof(g_accessory_slots[0]); ++i)
         if (strcmp(slot, g_accessory_slots[i].slot) == 0) return &g_accessory_slots[i];
     return NULL;
@@ -2948,6 +3105,17 @@ static patch_handle_t accessory_texture_array(const accessory_slot_t *s) {
     patchlib_field_get_value(f, NULL, &arr);
     patchlib_free(f);
     return arr;
+}
+
+/* 原版用 -1 表示不关联另一件外观，0 是装备索引，不是默认值。 */
+static bool equip_set_uses_no_slot(patch_handle_t field) {
+    const char *name = patchlib_field_get_name(field);
+    return name && (strcmp(name, "FrontToBackID") == 0 ||
+                    strcmp(name, "IncludedCapeBack") == 0 ||
+                    strcmp(name, "IncludedCapeBackFemale") == 0 ||
+                    strcmp(name, "IncludedCapeFront") == 0 ||
+                    strcmp(name, "MaleToFemaleID") == 0 ||
+                    strcmp(name, "AltFaceHead") == 0);
 }
 
 int terraria_item_manager_reserve_accessory_slot(const char *slot) {
@@ -2977,21 +3145,62 @@ int terraria_item_manager_reserve_accessory_slot(const char *slot) {
     int old = -1;
     if (patchlib_is_valid(f_count))
         patchlib_field_get_value(f_count, NULL, &old);
-    if (old <= 0) {
+    const bool int_slot = strcmp(s->slot, "head") == 0 ||
+                          strcmp(s->slot, "body") == 0 || strcmp(s->slot, "leg") == 0;
+    if (old <= 0 || (!int_slot && old > INT8_MAX)) {
         TEKLOG_ERROR("equip: ArmorIDs.%s.Count invalid (%d)", s->armor_class, old);
         patchlib_free(f_count); patchlib_free(cls); return -1;
     }
 
-    /* 只先抬 Count / Sets，不动 TextureAssets.Acc* 数组。
-     * AssetInitializer.LoadTextures 会按数组长度从磁盘加载
-     * "Images/Acc_Back_<i>"；如果这里先扩容，它会去找不存在的资源。
-     * 真正的贴图数组留给 set_accessory_texture 在游戏资源加载完成后扩容。 */
+    /* 先让 TextureAssets 用原版 Count 初始化；磁盘贴图加载器按现有数组长度请求资源。 */
+#if __ANDROID__
+    patch_handle_t textures = patchlib_type_get_type("Terraria.GameContent", "TextureAssets");
+    if (patchlib_is_valid(textures) && il2cpp_runtime_class_init)
+        il2cpp_runtime_class_init((void *)textures);
+    patchlib_free(textures);
+#endif
+    patch_handle_t vanilla_textures = accessory_texture_array(s);
+    if (!patchlib_is_valid(vanilla_textures)) {
+        patchlib_free(f_count);
+        patchlib_free(cls);
+        return -1;
+    }
+    patchlib_free(vanilla_textures);
     int new_count = old + 1;
-    patchlib_field_set_value(f_count, NULL, &new_count);
+    if (int_slot) {
+        const char *map = strcmp(s->slot, "head") == 0 ? "headType" :
+                          strcmp(s->slot, "body") == 0 ? "bodyType" : "legType";
+        bool ok = false;
+        patch_scope {
+            patch_own(item, patchlib_type_get_type("Terraria", "Item"));
+            patch_own(field, patchlib_type_get_field(item, map));
+            if (!patchlib_is_valid(field)) break;
+            patch_handle_t arr = PATCH_NULL;
+            patchlib_field_get_value(field, PATCH_NULL, &arr);
+            patch_own(owned_arr, arr);
+            if (!patchlib_is_valid(owned_arr)) break;
+            if (patchlib_array_length(owned_arr) >= (size_t)new_count) {
+                ok = true;
+                break;
+            }
+            patch_own(grown, patchlib_array_resize(owned_arr, (size_t)new_count, NULL));
+            if (!patchlib_is_valid(grown)) break;
+            patchlib_field_set_value(field, PATCH_NULL, &grown);
+            ok = true;
+        }
+        if (!ok) {
+            patchlib_free(f_count);
+            patchlib_free(cls);
+            return -1;
+        }
+    }
 
     /* ArmorIDs.<X>.Sets 里所有按槽位索引的静态数组，以及 Factory._size */
     patch_handle_t sets = patchlib_type_get_inner_type(cls, "Sets");
     if (patchlib_is_valid(sets)) {
+#if __ANDROID__
+        if (il2cpp_runtime_class_init) il2cpp_runtime_class_init((void *)sets);
+#endif
         tefstd_vector_t fields;
         tefstd_vector_init(&fields, sizeof(patch_handle_t));
         if (patchlib_type_get_fields(sets, false, &fields)) {
@@ -3005,45 +3214,27 @@ int terraria_item_manager_reserve_accessory_slot(const char *slot) {
                         ? patchlib_type_get_name(ft) : NULL;
                 const bool is_array = tn && strstr(tn, "[]") != NULL;
                 if (patchlib_is_valid(ft)) patchlib_free(ft);
-                if (!is_array) continue;
+                if (!is_array || !patchlib_field_is_static(f)) {
+                    patchlib_free(f);
+                    continue;
+                }
 
                 patch_handle_t a = PATCH_NULL;
                 patchlib_field_get_value(f, NULL, &a);
                 if (patchlib_is_valid(a) && patchlib_array_length(a) == (size_t) old) {
-                    patch_handle_t b = patchlib_array_resize(a, (size_t) new_count, NULL);
+                    int no_slot = -1;
+                    void *default_value = equip_set_uses_no_slot(f) ? &no_slot : NULL;
+                    patch_handle_t b = patchlib_array_resize(a, (size_t)new_count, default_value);
                     if (patchlib_is_valid(b)) {
                         patchlib_field_set_value(f, NULL, &b);
                         patchlib_free(b);
                     }
                 }
                 if (patchlib_is_valid(a)) patchlib_free(a);
+                patchlib_free(f);
             }
         }
         tefstd_vector_destroy(&fields);
-
-        /* 自定义翅膀：复制一份已有的 WingStats（默认鸟妖之翼 = 7），
-         * 否则新槽的 FlyTime / 飞行参数全是 0，会出现“有翅膀但不显示/不飞”。 */
-        if (s->template_index >= 0 && s->template_index < old) {
-            patch_handle_t f_stats = patchlib_type_get_field(sets, "Stats");
-            if (patchlib_is_valid(f_stats)) {
-                patch_handle_t stats = PATCH_NULL;
-                patchlib_field_get_value(f_stats, NULL, &stats);
-                if (patchlib_is_valid(stats)) {
-                    const size_t elem = patchlib_array_element_size(stats);
-                    if (elem > 0 && patchlib_array_length(stats) > (size_t) s->template_index) {
-                        void *buf = malloc(elem);
-                        if (buf && patchlib_array_at(stats, (size_t) s->template_index, buf)) {
-                            patchlib_array_set(stats, (size_t) new_count - 1, buf);
-                            TEKLOG_INFO("item equip: %s copied stats from %d",
-                                        slot, s->template_index);
-                        }
-                        free(buf);
-                    }
-                    patchlib_free(stats);
-                }
-                patchlib_free(f_stats);
-            }
-        }
 
         patch_handle_t f_factory = patchlib_type_get_field(sets, "Factory");
         if (patchlib_is_valid(f_factory)) {
@@ -3064,14 +3255,47 @@ int terraria_item_manager_reserve_accessory_slot(const char *slot) {
         patchlib_free(sets);
     }
 
-    TEKLOG_INFO("item equip: %s slot %d -> %d", slot, old, new_count);
+    patchlib_field_set_value(f_count, NULL, &new_count);
+    int actual = 0;
+    patchlib_field_get_value(f_count, NULL, &actual);
     patchlib_free(f_count);
     patchlib_free(cls);
+    if (actual != new_count) {
+        TEKLOG_ERROR("item equip: failed to grow %s Count (%d != %d)", slot, actual, new_count);
+        return -1;
+    }
+    /* 未声明翅膀参数时使用雏翼的飞行数值。 */
+    if (strcmp(s->slot, "wing") == 0)
+        terraria_item_manager_set_wing_stats(old, 25, 3.0f, 1.0f, false, -1.0f, 1.0f);
+    TEKLOG_INFO("item equip: %s slot %d -> %d", slot, old, new_count);
     return old;
 }
 
-static bool apply_accessory_texture(const accessory_slot_t *s, int index,
-                                   patch_handle_t asset) {
+bool terraria_item_manager_set_equip_flag(const char *slot, int index,
+                                          const char *flag, bool value) {
+    const accessory_slot_t *s = find_accessory_slot(slot);
+    if (!s || !flag || index < 0) return false;
+    bool ok = false;
+    patch_scope {
+        patch_own(armor, patchlib_type_get_type("Terraria.ID", "ArmorIDs"));
+        patch_own(cls, patchlib_type_get_inner_type(armor, s->armor_class));
+        patch_own(sets, patchlib_type_get_inner_type(cls, "Sets"));
+        patch_own(field, patchlib_type_get_field(sets, flag));
+        if (!patchlib_is_valid(field) || !patchlib_field_is_static(field)) break;
+        patch_own(type, patchlib_field_get_type_handle(field));
+        const char *name = patchlib_is_valid(type) ? patchlib_type_get_name(type) : NULL;
+        if (!name || strcmp(name, "Boolean[]") != 0) break;
+        patch_handle_t array = PATCH_NULL;
+        patchlib_field_get_value(field, PATCH_NULL, &array);
+        patch_own(owned_array, array);
+        if (patchlib_is_valid(owned_array) && (size_t)index < patchlib_array_length(owned_array))
+            ok = patchlib_array_set(owned_array, (size_t)index, &value);
+    }
+    return ok;
+}
+
+static bool apply_equip_asset(const accessory_slot_t *s, int index,
+                              patch_handle_t asset) {
     if (!s || index < 0 || !patchlib_is_valid(asset)) {
         TEKLOG_ERROR("equip apply: invalid slot/index/asset");
         return false;
@@ -3095,12 +3319,17 @@ static bool apply_accessory_texture(const accessory_slot_t *s, int index,
                 "Terraria.GameContent", "TextureAssets");
         patch_handle_t f_tex = patchlib_is_valid(ta)
                 ? patchlib_type_get_field(ta, s->texture_field) : PATCH_NULL;
-        if (patchlib_is_valid(f_tex)) {
+        const bool found = patchlib_is_valid(f_tex);
+        if (found) {
             patchlib_field_set_value(f_tex, NULL, &bigger);
             patchlib_free(f_tex);
         }
         if (patchlib_is_valid(ta)) patchlib_free(ta);
         patchlib_free(arr);
+        if (!found) {
+            patchlib_free(bigger);
+            return false;
+        }
         arr = bigger;
     }
 
@@ -3108,6 +3337,7 @@ static bool apply_accessory_texture(const accessory_slot_t *s, int index,
     TEKLOG_INFO("equip apply result: %s index=%d ok=%d", s->texture_field, index,
                 ok ? 1 : 0);
 
+#if __ANDROID__
     /* 回读校验：确认数组元素、Asset.Value、贴图尺寸和 State 都是对的。
      * 自定义翅膀“看不见”时这行日志能区分是贴图没进数组，还是绘制阶段丢的。 */
     if (ok) {
@@ -3132,8 +3362,27 @@ static bool apply_accessory_texture(const accessory_slot_t *s, int index,
         }
     }
 
+#endif
     patchlib_free(arr);
     return ok;
+}
+
+static bool apply_accessory_texture(const accessory_slot_t *s, int index, patch_handle_t asset) {
+    /* 单贴图 API：为同一槽补齐原版可能访问的贴图数组。 */
+    if (strcmp(s->slot, "body") == 0) {
+        const char *fields[] = {"FemaleBody", "ArmorArm", "ArmorBodyComposite"};
+        for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+            accessory_slot_t variant = *s;
+            variant.texture_field = fields[i];
+            if (!apply_equip_asset(&variant, index, asset)) return false;
+        }
+    } else if (strcmp(s->slot, "handOn") == 0 || strcmp(s->slot, "handOff") == 0) {
+        accessory_slot_t variant = *s;
+        variant.texture_field = strcmp(s->slot, "handOn") == 0
+            ? "AccHandsOnComposite" : "AccHandsOffComposite";
+        if (!apply_equip_asset(&variant, index, asset)) return false;
+    }
+    return apply_equip_asset(s, index, asset);
 }
 
 typedef struct {
@@ -3190,18 +3439,16 @@ typedef struct {
     int FlyTime;
     float AccRunSpeedOverride;
     float AccRunAccelerationMult;
-    bool HasDownHoverStats;
+    uint32_t HasDownHoverStats; /* PE 为 bool + 填充，PC 封送为 4 字节。 */
     float DownHoverSpeedOverride;
     float DownHoverAccelerationMult;
 } tef_wing_stats_t;
 
-bool terraria_item_manager_set_wing_stats(const int index, const int fly_time,
-                                          const float fly_speed, const float acceleration,
-                                          const bool hover, const float hover_speed,
-                                          const float hover_acceleration) {
-    if (index < 0)
-        return false;
+static tef_wing_stats_t g_wing_stats[INT8_MAX + 1];
+static bool g_wing_stats_configured[INT8_MAX + 1];
+static bool g_wing_stats_hook_installed;
 
+static bool apply_wing_stats(const int index, tef_wing_stats_t *stats, bool defer) {
     bool ok = false;
 
     patch_scope {
@@ -3218,37 +3465,66 @@ bool terraria_item_manager_set_wing_stats(const int index, const int fly_time,
         patch_handle_t arr = PATCH_NULL;
         patchlib_field_get_value(field, PATCH_NULL, &arr);
         if (!patchlib_is_valid(arr)) {
-            TEKLOG_WARN("wing stats: Stats array is null");
+            if (!defer) TEKLOG_WARN("wing stats: Stats array is null");
+            ok = defer;
             break;
         }
 
-        const size_t len = patchlib_array_length(arr);
-        if (len <= (size_t) index) {
-            TEKLOG_WARN("wing stats: index %d out of range (len=%zu)",
-                        index, len);
+        patch_own(owned_arr, arr);
+        if (patchlib_array_element_size(owned_arr) != sizeof(*stats)) {
+            TEKLOG_WARN("wing stats: unexpected element size");
             break;
         }
-
-        tef_wing_stats_t v = {
-            .FlyTime = fly_time,
-            .AccRunSpeedOverride = fly_speed,
-            .AccRunAccelerationMult = acceleration,
-            .HasDownHoverStats = hover,
-            .DownHoverSpeedOverride = hover_speed,
-            .DownHoverAccelerationMult = hover_acceleration,
-        };
-
-        if (!patchlib_array_set(arr, (size_t) index, &v)) {
+        if (patchlib_array_length(owned_arr) <= (size_t)index) {
+            patch_own(grown, patchlib_array_resize(owned_arr, (size_t)index + 1, NULL));
+            if (!patchlib_is_valid(grown)) break;
+            patchlib_field_set_value(field, PATCH_NULL, &grown);
+            ok = patchlib_array_set(grown, (size_t)index, stats);
+        } else {
+            ok = patchlib_array_set(owned_arr, (size_t)index, stats);
+        }
+        if (!ok) {
             TEKLOG_WARN("wing stats: array_set failed (index=%d)", index);
             break;
         }
 
         TEKLOG_INFO("wing stats[%d]: fly=%d speed=%.2f hover=%d",
-                    index, fly_time, fly_speed, hover ? 1 : 0);
-        ok = true;
+                    index, stats->FlyTime, stats->AccRunSpeedOverride,
+                    (int)stats->HasDownHoverStats);
     }
 
     return ok;
+}
+
+static void wing_stats_load_postfix(patch_handle_t self, void **args, void *result,
+                                   const patch_method_signature_t *sig) {
+    (void)self; (void)args; (void)result; (void)sig;
+    for (int i = 0; i <= INT8_MAX; ++i)
+        if (g_wing_stats_configured[i]) apply_wing_stats(i, &g_wing_stats[i], false);
+}
+
+static void install_wing_stats_hook(void) {
+    patch_scope {
+        patch_own(cls, patchlib_type_get_type("Terraria.Initializers", "WingStatsInitializer"));
+        if (!patchlib_is_valid(cls)) break;
+        patch_own(load, patchlib_type_get_method_by_param_count(cls, "Load", 0));
+        if (!patchlib_is_valid(load)) break;
+        g_wing_stats_hook_installed = patchlib_install_prepost_hook(
+            load, NULL, wing_stats_load_postfix) != PATCH_HOOK_INVALID_ID;
+    }
+}
+
+bool terraria_item_manager_set_wing_stats(const int index, const int fly_time,
+                                          const float fly_speed, const float acceleration,
+                                          const bool hover, const float hover_speed,
+                                          const float hover_acceleration) {
+    if (index < 0 || index > INT8_MAX) return false;
+    tef_wing_stats_t stats = {fly_time, fly_speed, acceleration, hover,
+                              hover_speed, hover_acceleration};
+    if (!apply_wing_stats(index, &stats, g_wing_stats_hook_installed)) return false;
+    g_wing_stats[index] = stats;
+    g_wing_stats_configured[index] = true;
+    return true;
 }
 
 bool terraria_item_manager_accessory_texture_ready(const char *slot, int index) {

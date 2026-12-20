@@ -162,6 +162,17 @@ DEFINE_FUNCTION(void, terraria_item_manager_set_prefix_class, terraria_item_hand
  */
 DEFINE_FUNCTION(int, terraria_item_manager_reserve_accessory_slot, const char *slot)
 
+/* 仅修改原版每帧重置的玩家属性；传 NULL 移除回调。句柄仅在回调期间有效。 */
+typedef void (*terraria_equip_effect_fn)(patch_handle_t player, patch_handle_t item);
+DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_effect,
+                terraria_item_handle_t *item, terraria_equip_effect_fn effect)
+/* 按物品匹配功能栏三件套，不读取时装。三件须保持注册直到移除此规则。 */
+DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect,
+                terraria_item_handle_t *head, terraria_item_handle_t *body,
+                terraria_item_handle_t *legs, terraria_equip_effect_fn effect)
+DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_flag,
+                const char *slot, int index, const char *flag, bool value)
+
 /**
  * @brief 设置外观饰品槽位的贴图 Asset<Texture2D>
  */

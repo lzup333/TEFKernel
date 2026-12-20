@@ -21,6 +21,7 @@
 //  *******************************************************************************/
 
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 
 namespace tefloader.Il2CppApi;
@@ -95,6 +96,11 @@ public static class Field
         return GCHandle.ToIntPtr(typeHandle);
     }
 
+    private static bool IsResizableArmorCount(FieldInfo field) =>
+        field.IsStatic && field.IsInitOnly && field.Name == "Count" &&
+        field.DeclaringType?.DeclaringType?.FullName == "Terraria.ID.ArmorIDs" &&
+        (field.FieldType == typeof(int) || field.FieldType == typeof(sbyte));
+
     // 额外：il2cpp_field_get_value
     public static unsafe void il2cpp_field_get_value(IntPtr fieldPtr, IntPtr objPtr, IntPtr returnValuePtr)
     {
@@ -139,7 +145,9 @@ public static class Field
 
             // 值类型字段直读：不走 FieldInfo.GetValue（反射 + 装箱）。
             // 光照扫描每帧会对屏幕上每个活跃图格读一次 Tile.type，这里是热路径。
-            var fastGetter = FieldAccessors.Get(field);
+            // Mono 的 JIT 可能把 ldsfld 读取的静态 readonly 值折叠成常量。
+            // 装备容量启动期间会扩展，必须通过反射读取实际值。
+            var fastGetter = IsResizableArmorCount(field) ? null : FieldAccessors.Get(field);
             if (fastGetter != null)
             {
                 fastGetter(target, returnValuePtr);
@@ -243,7 +251,42 @@ public static class Field
                 }
             }
 
-            field.SetValue(target, value);
+            if (IsResizableArmorCount(field))
+            {
+#if !NET10_0_OR_GREATER
+                // 旧版 Mono / .NET Framework 支持通过反射写此字段。
+                // 优先使用运行时的静态字段写入，不依赖 Mono 对 readonly 地址的处理。
+                try
+                {
+                    field.SetValue(null, value);
+                    if (Equals(field.GetValue(null), value))
+                        return true;
+                }
+                catch (FieldAccessException)
+                {
+                    // 不支持反射写入时再试字段地址。
+                }
+#endif
+                var setter = new DynamicMethod("SetArmorCount", typeof(void),
+                    new[] { typeof(object) }, typeof(Field).Module, true);
+                var il = setter.GetILGenerator();
+                il.Emit(OpCodes.Ldsflda, field);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Unbox_Any, fieldType);
+                il.Emit(OpCodes.Stobj, fieldType);
+                il.Emit(OpCodes.Ret);
+                ((Action<object>)setter.CreateDelegate(typeof(Action<object>)))(value!);
+                var actual = field.GetValue(null);
+                if (!Equals(actual, value))
+                {
+                    Logger.Error($"Armor count write failed: {field.DeclaringType?.FullName}, wanted {value}, read {actual}");
+                    return false;
+                }
+            }
+            else
+            {
+                field.SetValue(target, value);
+            }
             return true;
         }
         catch (Exception ex)
