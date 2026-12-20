@@ -53,6 +53,7 @@
 #include "terraria/texture2d.h"
 #include "terraria/netmanager.h"
 #include "terraria/content/item_manager.h"
+#include "terraria/content/content_api.h"
 #include "terraria/recipe_manager.h"
 #include "terraria/language_manager.h"
 #include "terraria/content/buff_manager.h"

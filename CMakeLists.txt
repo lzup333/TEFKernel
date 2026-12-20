@@ -136,6 +136,7 @@ set(TERRARIA_SRC
         src/terraria/common/main.c
         src/terraria/common/asset.c
         src/terraria/common/content/item_manager.c
+        src/terraria/common/content/content_api.c
         src/terraria/common/content/projectile_manager.c
         src/terraria/common/content/npc_manager.c
         src/terraria/common/content/npc_town.c

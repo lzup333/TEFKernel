@@ -814,6 +814,7 @@ tpf_register_symbol(kernel_plugin, #func, (const void *)(func))
 #include "terraria/recipe_manager.h"
 #include "terraria/language_manager.h"
 #include "terraria/content/item_manager.h"
+#include "terraria/content/content_api.h"
 #include "terraria/content/projectile_manager.h"
 #include "terraria/content/npc_manager.h"
 #include "terraria/content/buff_manager.h"
@@ -1228,6 +1229,8 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_tile_manager_unregister_tile);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_get_tile);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_find_tile);
+    TPF_KERNEL_SYMBOL(terraria_content_find);
+    TPF_KERNEL_SYMBOL(terraria_content_get);
     TPF_KERNEL_SYMBOL(terraria_tile_id_get_count);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_set_merge);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_get_origin);

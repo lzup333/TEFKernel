@@ -807,3 +807,11 @@ static ml_result_t load_mod(mod_manifest_t* manifest) {
 ---
 
 *Happy ModLoader Development! 🚀📋✨*
+## 查询自定义内容
+
+包含 `terraria/content/content_api.h`。查询支持物品、弹幕、图格、Buff、NPC 和词缀。
+
+- `terraria_content_find(kind, loader_id, mod_id, internal_name, &info)` 按包名和内部名查询。传 `NULL` 作为加载器 ID 可跨加载器查询，结果重名时返回 `false`。
+- `terraria_content_get(kind, runtime_id, &info)` 按类型和运行时 ID 反查包名和内部名。
+
+查询在游戏线程执行。内容注册后、ID 分配前也能按名查到，这时 `info.runtime_id` 为负数。返回的名称指针在注销后失效，需要长期保存时请复制字符串。
