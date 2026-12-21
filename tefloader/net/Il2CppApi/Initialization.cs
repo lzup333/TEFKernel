@@ -223,6 +223,8 @@ public static unsafe class Initialization
                 "il2cpp_method_make_generic");
             RegisterApiMethod<DelegateIl2CppHookMethod>(HookManager.il2cpp_hook_method, "il2cpp_hook_method");
             RegisterApiMethod<DelegateIl2CppUnhookMethod>(HookManager.il2cpp_unhook_method, "il2cpp_unhook_method");
+            RegisterApiMethod<DelegateInstallManagedTranspiler>(ManagedTranspilers.Install, "il2cpp_install_managed_transpiler");
+            RegisterApiMethod<DelegateRemoveManagedTranspiler>(ManagedTranspilers.Remove, "il2cpp_remove_managed_transpiler");
             RegisterApiMethod<DelegateIl2CppIsMethodHooked>(HookManager.il2cpp_is_method_hooked,
                 "il2cpp_is_method_hooked");
             RegisterApiMethod<DelegateIl2CppHasSingleHookNode>(HookManager.il2cpp_has_single_hook_node,
@@ -287,6 +289,13 @@ public static unsafe class Initialization
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr DelegateIl2CppGetHookedMethodSig(IntPtr methodHandle);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int DelegateInstallManagedTranspiler(IntPtr target, IntPtr transpiler);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool DelegateRemoveManagedTranspiler(int id);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr DelegateIl2CppGetMethodByHookNode(short nodeIndex);

@@ -54,6 +54,7 @@
 #include "internal/terraria/content/tile_manager.h"
 #include "internal/terraria/content/prefix_manager.h"
 #include "internal/terraria/gui.h"
+#include "internal/terraria/mod_settings.h"
 #include "internal/terraria/save/tef_save_game_handles.h"
 #include "internal/terraria/save/tef_player_save.h"
 #include "internal/terraria/save/tef_world_save.h"
@@ -170,6 +171,7 @@ static int hook_il2cpp_init(const char *domain_name) {
 
     terraria_recipe_manager_init();
     terraria_language_manager_init();
+    terraria_mod_settings_menu_install();
 
     tefkernel_init();
     tefkernel_load();
@@ -413,12 +415,14 @@ static void *il2cpp_watcher_thread_func(void *_nullable) {
     il2cpp_api_init(handle);
 
     TEKLOG_DEBUG("[IL2CPP-Watcher] Installing il2cpp_init hook");
-    if (!shadowhook_hook_func_addr((void *)il2cpp_init,
-                                   (void *)hook_il2cpp_init,
-                                   (void **)&orig_il2cpp_init)) {
+    if (shadowhook_hook_func_addr((void *)il2cpp_init,
+                                 (void *)hook_il2cpp_init,
+                                 (void **)&orig_il2cpp_init)) {
         TEKLOG_INFO("[IL2CPP-Watcher] il2cpp_init hook installed successfully");
     } else {
-        TEKLOG_ERROR("[IL2CPP-Watcher] Failed to install il2cpp_init hook");
+        const int error = shadowhook_get_errno();
+        TEKLOG_ERROR("[IL2CPP-Watcher] Failed to install il2cpp_init hook: %s (%d)",
+                     shadowhook_to_errmsg(error), error);
     }
 
     atomic_store(&il2cpp_watcher_running, false);

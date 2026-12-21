@@ -822,6 +822,7 @@ tpf_register_symbol(kernel_plugin, #func, (const void *)(func))
 #include "terraria/content/audio_manager.h"
 #include "terraria/content/prefix_manager.h"
 #include "terraria/gui.h"
+#include "terraria/mod_settings.h"
 #include "tefstd/list.h"
 #include "tefstd/scope.h"
 #if defined(__ANDROID__)
@@ -1038,6 +1039,10 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(patchlib_method_signature_free);
     TPF_KERNEL_SYMBOL(patchlib_install_prepost_hook);
     TPF_KERNEL_SYMBOL(patchlib_uninstall_hook);
+#if !defined(__ANDROID__)
+    TPF_KERNEL_SYMBOL(patchlib_install_managed_transpiler);
+    TPF_KERNEL_SYMBOL(patchlib_remove_managed_transpiler);
+#endif
 
     // 属性操作API
     TPF_KERNEL_SYMBOL(patchlib_property_get_name);
@@ -1245,6 +1250,8 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_tile_container_clear);
 
     // gui
+    TPF_KERNEL_SYMBOL(terraria_mod_settings_register_page);
+    TPF_KERNEL_SYMBOL(terraria_mod_settings_unregister_page);
     TPF_KERNEL_SYMBOL(terraria_gui_add_draw);
     TPF_KERNEL_SYMBOL(terraria_gui_remove_draw);
     TPF_KERNEL_SYMBOL(terraria_gui_rect);

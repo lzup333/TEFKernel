@@ -63,6 +63,16 @@ bool patchlib_method_invoke_args(patch_handle_t method, patch_handle_t instance,
     return true;
 }
 
+int patchlib_install_managed_transpiler(patch_handle_t target, patch_handle_t transpiler) {
+    if (!il2cpp_install_managed_transpiler || !il2cpp_remove_managed_transpiler ||
+        !patchlib_is_valid(target) || !patchlib_is_valid(transpiler)) return 0;
+    return il2cpp_install_managed_transpiler(target, transpiler);
+}
+
+bool patchlib_remove_managed_transpiler(int id) {
+    return id > 0 && il2cpp_remove_managed_transpiler && il2cpp_remove_managed_transpiler(id);
+}
+
 bool patchlib_constructor_invoke(patch_handle_t constructor,
                 patch_handle_t *return_instance, void **args) {
     TEKLOG_DEBUG("patchlib_constructor_invoke: constructor=%p, return_instance=%p",

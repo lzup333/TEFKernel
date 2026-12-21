@@ -38,6 +38,7 @@
 #include "internal/terraria/content/prefix_manager.h"
 #include "internal/terraria/content/tile_manager.h"
 #include "internal/terraria/gui.h"
+#include "internal/terraria/mod_settings.h"
 #include "internal/terraria/content/keybind_manager.h"
 #include "internal/terraria/save/tef_save_game_handles.h"
 #include "internal/terraria/save/tef_player_save.h"
@@ -141,6 +142,7 @@ API_EXPORT int init_tefkernel(const char *workdir, bool is_server) {
   tef_world_save_init();
   terraria_recipe_manager_init();
   terraria_language_manager_init();
+  terraria_mod_settings_menu_install();
 
   tefkernel_init();
   tefkernel_load();

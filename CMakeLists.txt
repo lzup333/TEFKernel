@@ -145,6 +145,7 @@ set(TERRARIA_SRC
         src/terraria/common/gui.c
         src/terraria/common/recipe_manager.c
         src/terraria/common/language_manager.c
+        src/terraria/common/mod_settings.c
         src/terraria/common/save/tef_save_format.c
         src/terraria/common/save/tef_save_game_handles.c
         src/terraria/common/save/tef_player_save.c
@@ -173,6 +174,7 @@ if (ANDROID)
 
     list(APPEND TERRARIA_SRC
             src/terraria/android/texture2d.c
+            src/terraria/android/mod_settings_menu.c
             src/terraria/android/content/button_manager.c
             src/terraria/android/content/button_hook_args.c
             src/terraria/android/content/button_profile_cache.c
@@ -184,6 +186,20 @@ if (ANDROID)
             src/terraria/android/content/buff_pe_patch.c
     )
 else ()
+    find_program(DOTNET_EXECUTABLE dotnet REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+    set(PC_MENU_MANAGED "${CMAKE_CURRENT_SOURCE_DIR}/src/terraria/desktop/managed")
+    set(PC_MENU_OUT "${CMAKE_CURRENT_BINARY_DIR}/pc-mod-settings")
+    set(PC_MENU_DLL "${PC_MENU_OUT}/out/TEFKernel.Desktop.ModSettings.dll")
+    set(PC_MENU_HEADER "${PC_MENU_OUT}/mod_settings_assembly.h")
+    add_custom_command(OUTPUT "${PC_MENU_HEADER}"
+        COMMAND "${DOTNET_EXECUTABLE}" build "${PC_MENU_MANAGED}/ModSettingsMenu.csproj"
+            -c Release -o "${PC_MENU_OUT}/out" "-p:BaseIntermediateOutputPath=${PC_MENU_OUT}/obj/"
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=${PC_MENU_DLL}" "-DOUTPUT=${PC_MENU_HEADER}"
+            -P "${PC_MENU_MANAGED}/embed.cmake"
+        DEPENDS "${PC_MENU_MANAGED}/ModSettingsMenu.csproj"
+            "${PC_MENU_MANAGED}/PcModSettingsMenu.cs" "${PC_MENU_MANAGED}/embed.cmake"
+        VERBATIM)
+    list(APPEND TERRARIA_SRC "${PC_MENU_HEADER}")
     list(APPEND INTERNAL_SRC
             src/desktop/desktop_runtime_core.c
             src/desktop/desktop_test.c
@@ -191,6 +207,7 @@ else ()
 
     list(APPEND TERRARIA_SRC
             src/terraria/desktop/texture2d.c
+            src/terraria/desktop/mod_settings_menu.c
             src/terraria/desktop/content/keybind_manager.c
     )
 endif ()
@@ -227,6 +244,9 @@ add_library(tefkernel SHARED
 )
 
 target_link_libraries(tefkernel PRIVATE miniaudio_config)
+if (NOT ANDROID)
+    target_include_directories(tefkernel PRIVATE "${PC_MENU_OUT}")
+endif ()
 
 # ==================== 平台链接 ====================
 

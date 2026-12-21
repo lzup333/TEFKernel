@@ -792,6 +792,9 @@ DEFINE_IL2CPP_API(short, il2cpp_hook_method,
  */
 DEFINE_IL2CPP_API(bool, il2cpp_unhook_method, short hookId)
 
+DEFINE_IL2CPP_API(int, il2cpp_install_managed_transpiler, void* target, void* transpiler)
+DEFINE_IL2CPP_API(bool, il2cpp_remove_managed_transpiler, int id)
+
 /**
  * @brief 检查方法是否已被 Hook
  * @param method 方法句柄

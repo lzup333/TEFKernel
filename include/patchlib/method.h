@@ -251,6 +251,13 @@ DEFINE_FUNCTION(patch_hook_id_t, patchlib_install_prepost_hook,
  */
 DEFINE_FUNCTION(bool, patchlib_uninstall_hook, patch_hook_id_t hook_id)
 
+#if !defined(__ANDROID__)
+/* PC 托管方法体转换。transpiler 为静态 Harmony transpiler 方法句柄，0 表示安装失败。
+ * 返回的 ID 独立于前后置钩子，只能用对应的卸载函数释放。请在游戏线程调用。 */
+DEFINE_FUNCTION(int, patchlib_install_managed_transpiler, patch_handle_t target, patch_handle_t transpiler)
+DEFINE_FUNCTION(bool, patchlib_remove_managed_transpiler, int id)
+#endif
+
 #ifdef __cplusplus
 }
 #endif

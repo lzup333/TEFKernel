@@ -358,6 +358,12 @@ if (patchlib_uninstall_hook(hook_id)) {
 }
 ```
 
+### PC 托管方法体转换
+
+`patchlib_install_managed_transpiler(target, transpiler)` 接收目标方法和静态 Harmony transpiler 的托管方法句柄。C 侧负责选择和安装，转换函数仍在托管组件中，按 Harmony 的约定接收、返回 IL 指令。安装失败返回 `0`；成功后保留 ID，在组件停用前调用 `patchlib_remove_managed_transpiler(id)`。它只卸载该 ID 对应的转换，不影响普通前后置钩子。两种 ID 不通用。
+
+需要带此 API 的 PC TEFLoader，在游戏线程调用。Android 不提供该接口。
+
 ### 跳过原方法的 Hook
 
 ```c
