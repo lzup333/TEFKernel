@@ -21,7 +21,9 @@ typedef struct {
     bool (*editable)(size_t index);
 } terraria_mod_settings_t;
 
-/* PC 与 PE 共用，最多同时注册 16 个配置页。请在游戏线程注册，卸载前注销；注册期间保持描述及回调有效。 */
+enum { TERRARIA_MOD_SETTINGS_MAX_PAGES = 128, TERRARIA_MOD_SETTINGS_MAX_ROWS = 128 };
+
+/* PC 与 PE 共用。请在游戏线程注册，卸载前注销；注册期间保持描述及回调有效。 */
 DEFINE_FUNCTION(bool, terraria_mod_settings_register_page, const terraria_mod_settings_t *settings)
 DEFINE_FUNCTION(void, terraria_mod_settings_unregister_page, const terraria_mod_settings_t *settings)
 

@@ -21,8 +21,9 @@
 /* 仅用于 PE 1.4.6 的原版常规设置列表，不占原版分类或布局槽。 */
 enum { MOD_SETTINGS_ID = 0x544546, GENERAL_CATEGORY = 0 };
 enum { ROW_BACK, ROW_MOD, ROW_FIRST = ROW_MOD + TERRARIA_MOD_SETTINGS_MAX_PAGES,
-       ROW_PULLDOWN = ROW_FIRST + 16,
-       ROW_TOGGLE = ROW_PULLDOWN + 16, ROW_LIMIT = ROW_TOGGLE + 16 };
+       ROW_PULLDOWN = ROW_FIRST + TERRARIA_MOD_SETTINGS_MAX_ROWS,
+       ROW_TOGGLE = ROW_PULLDOWN + TERRARIA_MOD_SETTINGS_MAX_ROWS,
+       ROW_LIMIT = ROW_TOGGLE + TERRARIA_MOD_SETTINGS_MAX_ROWS };
 enum menu_page { PAGE_VANILLA, PAGE_MODS, PAGE_OPTIONS };
 static patch_handle_t button_type, button_ctor, all_settings, entry_id, entry_order, entry_category;
 static patch_handle_t text_value, category_settings, select_category, selected_field;

@@ -7,7 +7,8 @@ static size_t revision;
 
 bool terraria_mod_settings_register_page(const terraria_mod_settings_t *settings) {
     if (!settings || !settings->title || !settings->settings ||
-        !settings->get || !settings->set || !settings->count || settings->count > 16) return false;
+        !settings->get || !settings->set || !settings->count ||
+        settings->count > TERRARIA_MOD_SETTINGS_MAX_ROWS) return false;
     for (size_t i = 0; i < settings->count; ++i) {
         const terraria_mod_setting_t *row = &settings->settings[i];
         if (!row->label || row->min > row->max || row->step <= 0 ||
