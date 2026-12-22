@@ -96,10 +96,26 @@ public static class Field
         return GCHandle.ToIntPtr(typeHandle);
     }
 
-    private static bool IsResizableArmorCount(FieldInfo field) =>
-        field.IsStatic && field.IsInitOnly && field.Name == "Count" &&
-        field.DeclaringType?.DeclaringType?.FullName == "Terraria.ID.ArmorIDs" &&
-        (field.FieldType == typeof(int) || field.FieldType == typeof(sbyte));
+    // 这些原版容量字段会在内容系统初始化期间扩展，需要读取实际静态值。
+    private static bool IsResizableContentCount(FieldInfo field)
+    {
+        if (!field.IsStatic || !field.IsInitOnly || field.Name != "Count")
+            return false;
+
+        var declaringType = field.DeclaringType;
+        var type = field.FieldType;
+
+        if (declaringType?.DeclaringType?.FullName == "Terraria.ID.ArmorIDs")
+            return type == typeof(int) || type == typeof(sbyte);
+
+        return declaringType?.FullName switch
+        {
+            "Terraria.ID.NPCID" => type == typeof(short),
+            "Terraria.ID.NPCHeadID" => type == typeof(int),
+            "Terraria.ID.BuffID" => type == typeof(int),
+            _ => false
+        };
+    }
 
     // 额外：il2cpp_field_get_value
     public static unsafe void il2cpp_field_get_value(IntPtr fieldPtr, IntPtr objPtr, IntPtr returnValuePtr)
@@ -146,8 +162,8 @@ public static class Field
             // 值类型字段直读：不走 FieldInfo.GetValue（反射 + 装箱）。
             // 光照扫描每帧会对屏幕上每个活跃图格读一次 Tile.type，这里是热路径。
             // Mono 的 JIT 可能把 ldsfld 读取的静态 readonly 值折叠成常量。
-            // 装备容量启动期间会扩展，必须通过反射读取实际值。
-            var fastGetter = IsResizableArmorCount(field) ? null : FieldAccessors.Get(field);
+            // 内容容量启动期间会扩展，必须通过反射读取实际值。
+            var fastGetter = IsResizableContentCount(field) ? null : FieldAccessors.Get(field);
             if (fastGetter != null)
             {
                 fastGetter(target, returnValuePtr);
@@ -251,7 +267,7 @@ public static class Field
                 }
             }
 
-            if (IsResizableArmorCount(field))
+            if (IsResizableContentCount(field))
             {
 #if !NET10_0_OR_GREATER
                 // 旧版 Mono / .NET Framework 支持通过反射写此字段。
@@ -267,7 +283,7 @@ public static class Field
                     // 不支持反射写入时再试字段地址。
                 }
 #endif
-                var setter = new DynamicMethod("SetArmorCount", typeof(void),
+                var setter = new DynamicMethod("SetContentCount", typeof(void),
                     new[] { typeof(object) }, typeof(Field).Module, true);
                 var il = setter.GetILGenerator();
                 il.Emit(OpCodes.Ldsflda, field);
@@ -279,7 +295,7 @@ public static class Field
                 var actual = field.GetValue(null);
                 if (!Equals(actual, value))
                 {
-                    Logger.Error($"Armor count write failed: {field.DeclaringType?.FullName}, wanted {value}, read {actual}");
+                    Logger.Error($"Content count write failed: {field.DeclaringType?.FullName}, wanted {value}, read {actual}");
                     return false;
                 }
             }
