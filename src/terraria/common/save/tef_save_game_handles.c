@@ -47,7 +47,23 @@ char *tef_save_invoke_get_str(patch_handle_t method, patch_handle_t instance) {
 }
 
 patch_handle_t tef_save_container_array(patch_handle_t player, const uint8_t cont, bool *out_is_chest) {
-  struct { patch_handle_t *field; } m[9];
+  if (cont >= TEF_SAVE_CONT_LIMIT) return PATCH_NULL;
+  if (cont >= TEF_SAVE_CONT_LOADOUT_FIRST) {
+    const size_t offset = cont - TEF_SAVE_CONT_LOADOUT_FIRST;
+    const patch_handle_t field = offset % 2 ? g_h.f_loadout_dye : g_h.f_loadout_armor;
+    if (!patchlib_is_valid(g_h.f_player_loadouts) || !patchlib_is_valid(field)) return PATCH_NULL;
+    patch_handle_t loadouts = PATCH_NULL, loadout = PATCH_NULL, items = PATCH_NULL;
+    patchlib_field_get_value(g_h.f_player_loadouts, player, &loadouts);
+    if (patchlib_is_valid(loadouts) && offset / 2 < patchlib_array_length(loadouts) &&
+        patchlib_array_at(loadouts, offset / 2, &loadout) && patchlib_is_valid(loadout))
+      patchlib_field_get_value(field, loadout, &items);
+    patchlib_free(loadout);
+    patchlib_free(loadouts);
+    if (out_is_chest) *out_is_chest = false;
+    return items;
+  }
+
+  struct { patch_handle_t *field; } m[TEF_SAVE_CONT_LOADOUT_FIRST];
   m[TEF_SAVE_CONT_INV]     = (typeof(m[0])){.field = &g_h.f_player_inventory};
   m[TEF_SAVE_CONT_MISC]    = (typeof(m[0])){.field = &g_h.f_player_misc_equips};
   m[TEF_SAVE_CONT_MISCDYE] = (typeof(m[0])){.field = &g_h.f_player_misc_dyes};
@@ -58,7 +74,6 @@ patch_handle_t tef_save_container_array(patch_handle_t player, const uint8_t con
   m[TEF_SAVE_CONT_BANK3]   = (typeof(m[0])){.field = &g_h.f_player_bank3};
   m[TEF_SAVE_CONT_BANK4]   = (typeof(m[0])){.field = &g_h.f_player_bank4};
 
-  if (cont > 8) return PATCH_NULL;
   if (!patchlib_is_valid(*m[cont].field)) return PATCH_NULL;
 
   patch_handle_t v = PATCH_NULL;
@@ -249,11 +264,19 @@ void tef_save_game_handles_init(void) {
     g_h.f_player_misc_dyes   = patchlib_type_get_field(player_class, "miscDyes");
     g_h.f_player_armor       = patchlib_type_get_field(player_class, "armor");
     g_h.f_player_dye         = patchlib_type_get_field(player_class, "dye");
+    g_h.f_player_loadouts    = patchlib_type_get_field(player_class, "Loadouts");
     g_h.f_player_bank        = patchlib_type_get_field(player_class, "bank");
     g_h.f_player_bank2       = patchlib_type_get_field(player_class, "bank2");
     g_h.f_player_bank3       = patchlib_type_get_field(player_class, "bank3");
     g_h.f_player_bank4       = patchlib_type_get_field(player_class, "bank4");
     patchlib_free(player_class);
+  }
+
+  patch_handle_t loadout_class = patchlib_type_get_type("Terraria", "EquipmentLoadout");
+  if (patchlib_is_valid(loadout_class)) {
+    g_h.f_loadout_armor = patchlib_type_get_field(loadout_class, "Armor");
+    g_h.f_loadout_dye   = patchlib_type_get_field(loadout_class, "Dye");
+    patchlib_free(loadout_class);
   }
 
   patch_handle_t chest_class = patchlib_type_get_type("Terraria", "Chest");

@@ -41,17 +41,12 @@
 static void write_items_seg(tef_save_wbuf_t *seg, patch_handle_t player) {
   const size_t arr = tef_save_wb_begin_array(seg, TEF_SAVE_ITEMS_ARRAY);
 
-  static const uint8_t conts[9] = {
-    TEF_SAVE_CONT_INV, TEF_SAVE_CONT_MISC, TEF_SAVE_CONT_MISCDYE, TEF_SAVE_CONT_ARMOR, TEF_SAVE_CONT_DYE,
-    TEF_SAVE_CONT_BANK, TEF_SAVE_CONT_BANK2, TEF_SAVE_CONT_BANK3, TEF_SAVE_CONT_BANK4
-  };
-
   tef_save_game_handles_t *h = tef_save_game_handles();
   const int base = terraria_item_id_get_count();
 
-  for (int ci = 0; ci < 9; ++ci) {
+  for (uint8_t cont = TEF_SAVE_CONT_INV; cont < TEF_SAVE_CONT_LIMIT; ++cont) {
     bool is_chest = false;
-    patch_handle_t arrh = tef_save_container_array(player, conts[ci], &is_chest);
+    patch_handle_t arrh = tef_save_container_array(player, cont, &is_chest);
     if (!patchlib_is_valid(arrh)) continue;
 
     const size_t n = patchlib_array_length(arrh);
@@ -117,7 +112,7 @@ static void write_items_seg(tef_save_wbuf_t *seg, patch_handle_t player) {
       }
 
       size_t e = tef_save_wb_begin_elem(seg);
-      tef_save_wb_tlv_u8 (seg, TEF_SAVE_ITEM_CONTAINER, conts[ci]);
+      tef_save_wb_tlv_u8 (seg, TEF_SAVE_ITEM_CONTAINER, cont);
       tef_save_wb_tlv_u32(seg, TEF_SAVE_ITEM_SLOT,      (uint32_t)i);
       tef_save_wb_tlv_u32(seg, TEF_SAVE_ITEM_ORIGINAL_ID, (uint32_t)type);
       tef_save_wb_tlv_str(seg, TEF_SAVE_ITEM_LOADER,    loader);

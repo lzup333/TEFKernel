@@ -43,6 +43,10 @@ typedef enum : uint8_t {
   TEF_SAVE_CONT_BANK2    = 6,
   TEF_SAVE_CONT_BANK3    = 7,
   TEF_SAVE_CONT_BANK4    = 8,
+  /* 追加编号，保留旧存档含义；每套配装按装备、染料排列。 */
+  TEF_SAVE_CONT_LOADOUT_FIRST = 9,
+  TEF_SAVE_CONT_LOADOUT_COUNT = 3,
+  TEF_SAVE_CONT_LIMIT = TEF_SAVE_CONT_LOADOUT_FIRST + TEF_SAVE_CONT_LOADOUT_COUNT * 2,
 } tef_save_container_t;
 
 /* 句柄结构（由 init 填充） */
@@ -54,6 +58,9 @@ typedef struct {
   patch_handle_t f_player_misc_dyes;
   patch_handle_t f_player_armor;
   patch_handle_t f_player_dye;
+  patch_handle_t f_player_loadouts;
+  patch_handle_t f_loadout_armor;
+  patch_handle_t f_loadout_dye;
   patch_handle_t f_player_bank;
   patch_handle_t f_player_bank2;
   patch_handle_t f_player_bank3;
