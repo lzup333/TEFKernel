@@ -185,6 +185,11 @@ bool button_state_register_action(button_state_t *state, const char *owner,
 
     button_action_t action;
     memset(&action, 0, sizeof(action));
+    bool used[BUTTON_STATE_MAX_ACTIONS] = {false};
+    for (size_t i = 0; i < state->action_count; ++i) {
+        used[state->actions[i].native_slot] = true;
+    }
+    while (used[action.native_slot]) ++action.native_slot;
     action.key = make_key(owner, id);
     action.owner = copy_string(owner);
     action.id = copy_string(id);

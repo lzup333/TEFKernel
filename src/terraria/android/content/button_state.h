@@ -21,6 +21,7 @@ typedef struct button_action_t {
     char *name;
     char *icon_path;
     char *icon_id;
+    int native_slot; /* 独立于 actions 数组下标，注销其他动作时保持不变 */
     bool enabled;
     bool visible;
     bool held;

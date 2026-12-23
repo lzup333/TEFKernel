@@ -848,6 +848,10 @@ DEFINE_IL2CPP_API(void*, il2cpp_gchandle_new, void* object, bool pinned)
  */
 DEFINE_IL2CPP_API(void, il2cpp_gchandle_free, void* handle)
 
+#if defined(__ANDROID__)
+DEFINE_IL2CPP_API(void, il2cpp_gc_wbarrier_set_field, void* object, void** field, void* value)
+#endif
+
 DEFINE_IL2CPP_API(void*, il2cpp_thread_current)
 
 /**

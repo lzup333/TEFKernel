@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include "button_images.h"
-#include "button_hook_args.h"
 #include "button_log.h"
 #include "button_profile_cache.h"
 #include "button_scroll.h"
@@ -22,14 +21,9 @@
 #include "patchlib/type.h"
 
 #define BUTTON_MAX_HOOKS 40
-#define BUTTON_MAX_REGIONS 512
-#define BUTTON_MAX_CLAIMS 32
-#define BUTTON_MAX_RENDER_BINDINGS 512
 #define BUTTON_MAX_DRAW_STACK 16
 #define BUTTON_MAX_NATIVE_OPTIONS 32
 #define BUTTON_MAX_NATIVE_CELLS 512
-#define BUTTON_MAX_GROUP_INPUTS 16
-#define BUTTON_MAX_GROUP_BINDINGS 64
 #define BUTTON_MAX_SCROLL_CLAIMS 32
 #define BUTTON_MAX_CHANGES 16
 
@@ -73,15 +67,17 @@ typedef struct button_api_t {
     patch_handle_t menu_getter;
     patch_handle_t styles_instance;
     patch_handle_t active_profile;
+    patch_handle_t profiles;
     patch_handle_t profile_id;
     patch_handle_t profile_controls;
+    patch_handle_t profile_hardware;
+    patch_handle_t hardware_slots;
     patch_handle_t binding_slot;
     patch_handle_t binding_action;
     patch_handle_t binding_groups;
     patch_handle_t slot_id;
     patch_handle_t slot_style;
     patch_handle_t slot_kind;
-    patch_handle_t slot_multi;
     patch_handle_t active_control;
     patch_handle_t action_binding;
     patch_handle_t display_options;
@@ -98,11 +94,29 @@ typedef struct button_api_t {
     patch_handle_t cursor_old;
     patch_handle_t cursor_ignore;
     patch_handle_t cursor_world;
-    patch_handle_t cursor_layer;
-    patch_handle_t group_capture;
+    patch_handle_t button_styles;
+    patch_handle_t button_config_type;
+    patch_handle_t controller_type;
+    patch_handle_t quick_actions;
+    patch_handle_t control_types;
+    patch_handle_t pressed;
+    patch_handle_t was_pressed;
+    patch_handle_t scale;
+    patch_handle_t group_states;
+    patch_handle_t group_pressed_index;
+    patch_handle_t group_lookup;
+    patch_handle_t button_config;
+    patch_handle_t green_layout;
+    patch_handle_t slot_anchor;
+    patch_handle_t slot_location;
+    patch_handle_t layout_anchor;
+    patch_handle_t layout_location;
+    patch_handle_t slot_multi;
+    patch_handle_t hit_test;
     patch_handle_t rect;
     patch_handle_t text;
     patch_handle_t get_region;
+    patch_handle_t draw_frame;
     patch_handle_t transaction_region;
     patch_handle_t grid_horizontal;
     patch_handle_t grid_line_count;
@@ -117,28 +131,6 @@ typedef struct button_api_t {
     patch_handle_t has_redo;
     patch_handle_t control_options;
 } button_api_t;
-
-typedef struct button_region_t {
-    button_rect_t bounds;
-    char key[513];
-    char profile[1024];
-    char slot[1024];
-    unsigned long long tick;
-    bool multi;
-} button_region_t;
-
-typedef struct button_claim_t {
-    int cursor;
-    bool cancelled;
-    bool released;
-    button_region_t region;
-} button_claim_t;
-
-typedef struct button_draw_context_t {
-    char key[513];
-    char slot[1024];
-    bool multi;
-} button_draw_context_t;
 
 typedef struct button_native_options_t {
     bool used;
@@ -174,36 +166,11 @@ typedef struct button_native_action_draw_t {
 } button_native_action_draw_t;
 
 typedef struct button_quick_draw_t {
-    button_draw_context_t context;
-    bool radial;
-    bool pressed;
+    int action_id;
     bool state_forced;
     bool old_force;
     int old_state;
 } button_quick_draw_t;
-
-typedef struct button_group_draw_t {
-    button_draw_context_t entries[4];
-    size_t next;
-    size_t restore_from;
-} button_group_draw_t;
-
-typedef struct button_group_input_t {
-    bool used;
-    patch_handle_t binding;
-    patch_handle_t config;
-    int slot;
-    char profile[1024];
-    char id[1536];
-    unsigned long long tick;
-    void *binding_pin;
-    void *config_pin;
-} button_group_input_t;
-
-typedef struct button_render_group_t {
-    patch_handle_t array;
-    size_t index;
-} button_render_group_t;
 
 typedef struct button_scroll_claim_t {
     int cursor;
@@ -215,20 +182,13 @@ typedef struct button_change_t {
     char slot[1024];
 } button_change_t;
 
-typedef struct button_radial_held_t {
-    char key[513];
-    unsigned long long tick;
-} button_radial_held_t;
-
 static button_api_t api;
 static button_state_t state;
 static patch_hook_id_t hooks[BUTTON_MAX_HOOKS];
 static size_t hook_count;
 static bool ready;
 static char reason[256] = "native touch bindings require Android arm64";
-/* 槽位 -> 动作的映射不能存在游戏存档里（原生布局每个槽位只记录一个动作 id），
- * 否则重启后槽位会变成空壳。这份映射由内核自己管理、保存在工作目录下，
- * Mod 只需要注册按键和使用按键。 */
+/* 原版布局持有会话编号；伴生文件用稳定的 Mod 操作 ID 跨会话恢复。 */
 static bool store_loaded;
 static bool bindings_dirty;
 static unsigned long long image_serial;
@@ -236,39 +196,27 @@ static unsigned long long tick;
 static int action_generation;
 static button_profile_cache_t profile_cache;
 
-static button_region_t regions[BUTTON_MAX_REGIONS];
-static size_t region_count;
-static button_claim_t claims[BUTTON_MAX_CLAIMS];
-static size_t claim_count;
-static button_draw_context_t drawing[BUTTON_MAX_DRAW_STACK];
-static size_t drawing_count;
 static button_quick_draw_t quick_drawing[BUTTON_MAX_DRAW_STACK];
 static size_t quick_drawing_count;
-static button_group_draw_t group_drawing[BUTTON_MAX_DRAW_STACK];
-static size_t group_drawing_count;
-static button_group_input_t group_inputs[BUTTON_MAX_GROUP_INPUTS];
-static button_render_group_t render_groups[BUTTON_MAX_GROUP_BINDINGS];
-static size_t render_group_count;
-static patch_handle_t render_bindings[BUTTON_MAX_RENDER_BINDINGS];
-static size_t render_binding_count;
-static unsigned runtime_depth;
-static bool normal_held[BUTTON_STATE_MAX_ACTIONS];
-static button_radial_held_t radial_held[BUTTON_STATE_MAX_ACTIONS];
-static size_t radial_held_count;
+static patch_handle_t runtime_controls;
+static patch_handle_t runtime_slots;
+static bool native_tables_ready;
+static bool input_updates;
 static button_native_options_t native_options[BUTTON_MAX_NATIVE_OPTIONS];
 static button_native_action_draw_t native_action_draws[BUTTON_MAX_DRAW_STACK];
 static size_t native_action_draw_count;
 static button_scroll_claim_t scroll_claims[BUTTON_MAX_SCROLL_CLAIMS];
 static size_t scroll_claim_count;
-static bool selecting;
 static bool history_transition;
 static button_change_t changes[BUTTON_MAX_CHANGES];
 static size_t change_count;
 
 static const int unbound_action = 28;
-static const int carrier_action = 27;
-static const int native_action_base = 65536;
+static const int legacy_carrier_action = 27;
 static const int empty_option = -1;
+
+/* PE 1.4.6 的三套枚举不同，分别为布局动作、图标和实际输入状态。 */
+enum { PE_LAYOUT_BASE = 29, PE_QUICK_BASE = 36, PE_CONTROL_BASE = 33 };
 
 static patch_handle_t need_handle(patch_handle_t handle, const char *name) {
     if (!handle || !patchlib_is_valid(handle)) {
@@ -391,6 +339,9 @@ static patch_handle_t profile_handle(void) {
     return styles ? invoke_handle(api.active_profile, styles, NULL) : PATCH_NULL;
 }
 
+static void sync_profiles(patch_handle_t styles, bool for_save);
+static void sync_active_profile(void);
+
 static void profile_key_provider(char *output, size_t size, void *user) {
     (void)user;
     copy_text(output, size, "");
@@ -453,6 +404,7 @@ static void load_store(void) {
     }
     BUTTON_LOG_INFO("[button-manager] store '%s': %zu bindings loaded", root,
                     state.bindings.count);
+    sync_profiles(PATCH_NULL, false);
 }
 
 /* 编辑后落盘：安卓直接杀进程时游戏不会走保存回调，
@@ -495,20 +447,8 @@ static void group_slot(const char *slot, int index, char *output, size_t size) {
     snprintf(output, size, "%s::group:%d", slot ? slot : "", index);
 }
 
-static button_action_t *action_by_index(int index) {
-    if (index < 0 || (size_t)index >= state.action_count) return NULL;
-    return &state.actions[index];
-}
-
-static int action_index_from_native_id(int id) {
-    if (id < native_action_base) return -1;
-    const int index = id - native_action_base;
-    return (size_t)index < state.action_count ? index : -1;
-}
-
-static button_action_t *action_from_native_id(int id) {
-    const int index = action_index_from_native_id(id);
-    return action_by_index(index);
+static bool is_extension_action(int id) {
+    return id >= PE_LAYOUT_BASE && id < PE_LAYOUT_BASE + BUTTON_STATE_MAX_ACTIONS;
 }
 
 static int setting_index(patch_handle_t setting) {
@@ -518,38 +458,16 @@ static int setting_index(patch_handle_t setting) {
     return -2;
 }
 
-static bool render_binding_contains(patch_handle_t binding) {
-    for (size_t i = 0; i < render_binding_count; ++i) {
-        if (render_bindings[i] == binding) return true;
+static button_action_t *action_from_slot(int slot) {
+    if (slot < 0 || slot >= BUTTON_STATE_MAX_ACTIONS) return NULL;
+    for (size_t i = 0; i < state.action_count; ++i) {
+        if (state.actions[i].native_slot == slot) return &state.actions[i];
     }
-    return false;
+    return NULL;
 }
 
-static bool render_group_contains(patch_handle_t array, size_t index) {
-    for (size_t i = 0; i < render_group_count; ++i) {
-        if (render_groups[i].array == array && render_groups[i].index == index) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static patch_handle_t native_binding(const char *slot) {
-    patch_handle_t profile = profile_handle();
-    patch_handle_t controls =
-        profile ? field_read_handle(api.profile_controls, profile) : PATCH_NULL;
-    if (!controls) return PATCH_NULL;
-    const size_t count = patchlib_array_length(controls);
-    const size_t limit = count < 2048 ? count : 2048;
-    for (size_t i = 0; i < limit; ++i) {
-        patch_handle_t binding = PATCH_NULL;
-        if (!patchlib_array_at(controls, i, &binding) || !binding) continue;
-        char binding_slot[1024];
-        copy_managed_string(binding_slot, sizeof(binding_slot),
-                            field_read_handle(api.binding_slot, binding));
-        if (strcmp(binding_slot, slot) == 0) return binding;
-    }
-    return PATCH_NULL;
+static button_action_t *action_from_native_id(int id) {
+    return is_extension_action(id) ? action_from_slot(id - PE_LAYOUT_BASE) : NULL;
 }
 
 static void custom_binding(patch_handle_t binding, int group_index, char *output,
@@ -562,7 +480,6 @@ static void custom_binding(patch_handle_t binding, int group_index, char *output
     if (slot[0] == '\0') return;
 
     int action = unbound_action;
-    bool temporary = false;
     char lookup_slot[1024];
     if (group_index >= 0) {
         patch_handle_t groups =
@@ -572,40 +489,25 @@ static void custom_binding(patch_handle_t binding, int group_index, char *output
             !patchlib_array_at(groups, (size_t)group_index, &action)) {
             return;
         }
-        if (action != unbound_action && action != carrier_action) return;
-        temporary =
-            action == carrier_action &&
-            render_group_contains(groups, (size_t)group_index);
-        group_slot(slot, group_index, lookup_slot, sizeof(lookup_slot));
+        group_slot(slot, (group_index + 3) % 4, lookup_slot, sizeof(lookup_slot));
     } else {
         action = field_read_int(api.binding_action, binding);
-        if (action != unbound_action && action != carrier_action) return;
-        temporary =
-            action == carrier_action && render_binding_contains(binding);
         copy_text(lookup_slot, sizeof(lookup_slot), slot);
     }
 
+    if (action != unbound_action && action != legacy_carrier_action &&
+        !is_extension_action(action)) return;
     char profile[1024];
     profile_key(profile, sizeof(profile));
     const char *key = button_state_get_binding(&state, profile, lookup_slot);
-    /* 不在本帧替换窗口里的 carrier 只可能是保存时恰好写进去的残留值。
-     * 有映射说明这个槽位是我们的，保持按钮可用，
-     * 下一帧 runtime 替换会把它改回未绑定。 */
-    if (action == carrier_action && !temporary && key[0] == '\0') return;
+    /* 旧版存盘残留的 27 仅在存在伴生绑定时识别为 Mod 动作。 */
     copy_text(output, size, key);
 }
 
-static void custom_slot(patch_handle_t slot, char *output, size_t size) {
-    copy_text(output, size, "");
-    if (!slot) return;
-    patch_handle_t style = field_read_handle(api.slot_style, slot);
-    if (!style || field_read_int(api.slot_kind, style) != 1) return;
 
-    char slot_id[1024];
-    copy_managed_string(slot_id, sizeof(slot_id),
-                        field_read_handle(api.slot_id, slot));
-    patch_handle_t binding = native_binding(slot_id);
-    custom_binding(binding, -1, output, size);
+static int binding_index(int index) {
+    /* 原版面板的四个选项依次写 GroupActions[1, 2, 3, 0]。 */
+    return index < 0 ? index : (index + 1) % 4;
 }
 
 static patch_handle_t active_control(void) {
@@ -627,7 +529,7 @@ static void active_key(patch_handle_t setting, char *output, size_t size) {
         copy_text(output, size, "");
         return;
     }
-    custom_binding(active_control(), index, output, size);
+    custom_binding(active_control(), binding_index(index), output, size);
 }
 
 static void setting_slot(patch_handle_t setting, char *output, size_t size) {
@@ -672,7 +574,7 @@ static void report_layout_once(void) {
         patch_handle_t binding = PATCH_NULL;
         if (!patchlib_array_at(controls, i, &binding) || !binding) continue;
         const int action = field_read_int(api.binding_action, binding);
-        if (action != unbound_action && action != carrier_action) continue;
+        if (action != unbound_action && action != legacy_carrier_action) continue;
         char slot[1024];
         copy_managed_string(slot, sizeof(slot),
                             field_read_handle(api.binding_slot, binding));
@@ -694,60 +596,87 @@ static void report_layout_once(void) {
     }
 }
 
-static void drawing_clear(void) {
-    drawing_count = 0;
-    quick_drawing_count = 0;
-    group_drawing_count = 0;
-}
+static bool extend_native_array(patch_handle_t field, patch_handle_t object,
+                                size_t base, size_t element_size) {
+    patch_handle_t array = field_read_handle(field, object);
+    if (!array) return false;
+    const size_t count = patchlib_array_length(array);
+    const size_t target = (object ? PE_CONTROL_BASE : PE_LAYOUT_BASE) + BUTTON_STATE_MAX_ACTIONS;
+    if ((count != base && count != target) ||
+        patchlib_array_element_size(array) != element_size) return false;
+    if (count == target) return true;
+    patch_handle_t expanded = patchlib_array_resize(array, target, NULL);
+    if (!expanded) return false;
 
-static void normal_held_clear(void) {
-    memset(normal_held, 0, sizeof(normal_held));
-}
-
-static void radial_held_clear(void) {
-    memset(radial_held, 0, sizeof(radial_held));
-    radial_held_count = 0;
-}
-
-static void release_group_input(button_group_input_t *input) {
-    if (!input) return;
-    if (input->binding_pin && il2cpp_gchandle_free) {
-        il2cpp_gchandle_free(input->binding_pin);
+    /* 每个新增布局动作都有独立的图标、输入编号和按钮样式。 */
+    if (!object) {
+        for (int i = 0; i < BUTTON_STATE_MAX_ACTIONS; ++i) {
+            int value = field == api.quick_actions ? PE_QUICK_BASE + i :
+                        field == api.control_types ? PE_CONTROL_BASE + i : 1;
+            if (!patchlib_array_set(expanded, PE_LAYOUT_BASE + i, &value)) return false;
+        }
     }
-    if (input->config_pin && il2cpp_gchandle_free) {
-        il2cpp_gchandle_free(input->config_pin);
+    void **destination = patchlib_field_get_pointer(field, object);
+    if (!destination) return false;
+    il2cpp_gc_wbarrier_set_field(object, destination, expanded);
+    return true;
+}
+
+static bool prepare_native_tables(void) {
+    if (!native_tables_ready) {
+        il2cpp_runtime_class_init(api.controller_type);
+        il2cpp_runtime_class_init(api.button_config_type);
+        native_tables_ready =
+            extend_native_array(api.button_styles, PATCH_NULL, PE_LAYOUT_BASE, sizeof(int)) &&
+            extend_native_array(api.quick_actions, PATCH_NULL, PE_LAYOUT_BASE, sizeof(int)) &&
+            extend_native_array(api.control_types, PATCH_NULL, PE_LAYOUT_BASE - 1, sizeof(int));
+        if (native_tables_ready) BUTTON_LOG_INFO("[button-manager] native touch tables extended");
     }
-    memset(input, 0, sizeof(*input));
+    return native_tables_ready;
+}
+
+static bool prepare_native_controller(patch_handle_t controller) {
+    return controller && prepare_native_tables() &&
+        extend_native_array(api.was_pressed, controller, PE_CONTROL_BASE, sizeof(bool)) &&
+        extend_native_array(api.scale, controller, PE_CONTROL_BASE, sizeof(float)) &&
+        extend_native_array(api.pressed, controller, PE_CONTROL_BASE, sizeof(bool));
+}
+
+static bool rebound_prefix(patch_handle_t binding, void **arguments,
+                           const patch_method_signature_t *signature, void *result) {
+    (void)arguments;
+    (void)signature;
+    if (!binding || !result) return false;
+    int id = field_read_int(api.binding_action, binding);
+    if (!is_extension_action(id)) return false;
+    button_action_t *action = action_from_native_id(id);
+    /* 原版重映射表只认识内置动作。编辑器仍保留隐藏动作的绑定。 */
+    *(int *)result = action && (action->visible || editing()) ? id : unbound_action;
+    return true;
+}
+
+static void clear_native_slot(patch_handle_t controller, int slot) {
+    if (!controller) return;
+    const size_t index = PE_CONTROL_BASE + slot;
+    const patch_handle_t fields[] = {api.pressed, api.was_pressed};
+    bool off = false;
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        patch_handle_t array = field_read_handle(fields[i], controller);
+        if (array && index < patchlib_array_length(array)) patchlib_array_set(array, index, &off);
+    }
+}
+
+static patch_handle_t runtime_controller(void) {
+    patch_handle_t gui = gui_object();
+    return gui ? field_read_handle(api.gui_runtime, gui) : PATCH_NULL;
 }
 
 static void clear_input(void) {
-    region_count = 0;
-    claim_count = 0;
-    for (size_t i = 0; i < BUTTON_MAX_GROUP_INPUTS; ++i) {
-        release_group_input(&group_inputs[i]);
+    patch_handle_t controller = runtime_controller();
+    for (size_t i = 0; i < state.action_count; ++i) {
+        clear_native_slot(controller, state.actions[i].native_slot);
     }
-    normal_held_clear();
-    radial_held_clear();
     button_state_reset_input(&state);
-}
-
-static void sync_input(void) {
-    bool held[BUTTON_STATE_MAX_ACTIONS];
-    memset(held, 0, sizeof(held));
-    for (size_t i = 0; i < state.action_count; ++i) held[i] = normal_held[i];
-    for (size_t i = 0; i < radial_held_count;) {
-        button_action_t *action =
-            button_state_find_action_by_key(&state, radial_held[i].key);
-        if (!action || tick - radial_held[i].tick > 1) {
-            radial_held[i] = radial_held[--radial_held_count];
-            continue;
-        }
-        const size_t index = (size_t)(action - state.actions);
-        held[index] = true;
-        ++i;
-    }
-    if (in_menu() || editing() || ui_blocked()) memset(held, 0, sizeof(held));
-    button_state_sync_input(&state, held);
 }
 
 static patch_handle_t sprite_batch(void) {
@@ -837,53 +766,6 @@ static button_rect_t transaction_region(patch_handle_t layout) {
     return result;
 }
 
-static void add_region(button_rect_t bounds, const char *key, const char *profile,
-                       const char *slot, bool multi) {
-    if (!key || !profile || !slot || bounds.width <= 0 || bounds.height <= 0) {
-        return;
-    }
-    size_t index = BUTTON_MAX_REGIONS;
-    for (size_t i = 0; i < region_count; ++i) {
-        if (strcmp(regions[i].key, key) == 0 &&
-            strcmp(regions[i].slot, slot) == 0) {
-            index = i;
-            break;
-        }
-    }
-    if (index == BUTTON_MAX_REGIONS) {
-        if (region_count >= BUTTON_MAX_REGIONS) return;
-        index = region_count++;
-    }
-    button_region_t *entry = &regions[index];
-    entry->bounds = bounds;
-    copy_text(entry->key, sizeof(entry->key), key);
-    copy_text(entry->profile, sizeof(entry->profile), profile);
-    copy_text(entry->slot, sizeof(entry->slot), slot);
-    entry->tick = tick;
-    entry->multi = multi;
-}
-
-static void invalidate_action(const char *key) {
-    normal_held_clear();
-    for (size_t i = 0; i < radial_held_count;) {
-        if (strcmp(radial_held[i].key, key) == 0) {
-            radial_held[i] = radial_held[--radial_held_count];
-        } else {
-            ++i;
-        }
-    }
-    for (size_t i = 0; i < claim_count; ++i) {
-        if (strcmp(claims[i].region.key, key) == 0) claims[i].cancelled = true;
-    }
-    for (size_t i = 0; i < region_count;) {
-        if (strcmp(regions[i].key, key) == 0) {
-            regions[i] = regions[--region_count];
-        } else {
-            ++i;
-        }
-    }
-}
-
 static button_native_options_t *native_options_find(patch_handle_t setting,
                                                     bool create) {
     for (size_t i = 0; i < BUTTON_MAX_NATIVE_OPTIONS; ++i) {
@@ -932,22 +814,10 @@ static void restore_native_options(void) {
     scroll_claim_count = 0;
 }
 
-static void restore_render(void) {
-    int value = unbound_action;
-    while (render_group_count > 0) {
-        button_render_group_t group = render_groups[--render_group_count];
-        patchlib_array_set(group.array, group.index, &value);
-    }
-    for (size_t i = 0; i < render_binding_count; ++i) {
-        field_write(api.binding_action, render_bindings[i], &value, sizeof(value));
-    }
-    render_binding_count = 0;
-}
-
 static void refresh_modules(void) {
     ++action_generation;
     restore_native_options();
-    clear_input();
+    sync_profiles(PATCH_NULL, false);
 }
 
 static bool native_overlay_prefix(patch_handle_t setting, void **arguments,
@@ -986,37 +856,24 @@ static bool native_texture_prefix(patch_handle_t instance, void **arguments,
 static bool value_prefix(patch_handle_t setting, void **arguments,
                          const patch_method_signature_t *signature,
                          void *result);
-static bool visible_prefix(patch_handle_t instance, void **arguments,
-                           const patch_method_signature_t *signature,
-                           void *result);
-static bool slot_prefix(patch_handle_t instance, void **arguments,
-                        const patch_method_signature_t *signature, void *result);
-static void slot_postfix(patch_handle_t instance, void **arguments, void *result,
-                         const patch_method_signature_t *signature);
-static bool group_visible_prefix(patch_handle_t instance, void **arguments,
-                                 const patch_method_signature_t *signature,
-                                 void *result);
-static bool group_prefix(patch_handle_t instance, void **arguments,
-                         const patch_method_signature_t *signature,
-                         void *result);
-static void group_postfix(patch_handle_t instance, void **arguments,
-                          void *result,
-                          const patch_method_signature_t *signature);
-static bool group_cursor_prefix(patch_handle_t instance, void **arguments,
-                                const patch_method_signature_t *signature,
-                                void *result);
 static bool quick_prefix(patch_handle_t instance, void **arguments,
                          const patch_method_signature_t *signature,
                          void *result);
 static void quick_postfix(patch_handle_t instance, void **arguments,
                           void *result,
                           const patch_method_signature_t *signature);
-static bool runtime_prefix(patch_handle_t instance, void **arguments,
-                           const patch_method_signature_t *signature,
-                           void *result);
-static void runtime_postfix(patch_handle_t instance, void **arguments,
-                            void *result,
+static void profile_postfix(patch_handle_t instance, void **arguments, void *result,
                             const patch_method_signature_t *signature);
+static bool share_prefix(patch_handle_t instance, void **arguments,
+                         const patch_method_signature_t *signature, void *result);
+static void share_postfix(patch_handle_t instance, void **arguments, void *result,
+                          const patch_method_signature_t *signature);
+static bool input_prefix(patch_handle_t instance, void **arguments,
+                         const patch_method_signature_t *signature, void *result);
+static void input_postfix(patch_handle_t instance, void **arguments, void *result,
+                          const patch_method_signature_t *signature);
+static bool touch_down_prefix(patch_handle_t instance, void **arguments,
+                              const patch_method_signature_t *signature, void *result);
 static void tick_postfix(patch_handle_t instance, void **arguments, void *result,
                          const patch_method_signature_t *signature);
 static void poll_postfix(patch_handle_t instance, void **arguments, void *result,
@@ -1123,15 +980,17 @@ static bool resolve_api(void) {
     }
     api.styles_instance = field_handle(api.styles, "Instance");
     api.active_profile = method_handle(api.styles, "get_ActiveProfile", 0);
+    api.profiles = field_handle(api.styles, "Profiles");
     patch_handle_t profile = type_handle("VirtualControlsProfile_Layout", "");
     if (!profile) return false;
     api.profile_id = field_handle(profile, "Id");
     api.profile_controls = field_handle(profile, "Controls");
+    api.profile_hardware = method_handle(profile, "get_HardwareConfig", 0);
+    api.hardware_slots = field_handle(type_handle("VirtualControlsHardwareConfiguration_Layout", ""), "Slots");
     api.binding_slot = field_handle(api.binding, "SlotId");
     api.binding_action = field_handle(api.binding, "Action");
     api.binding_groups = field_handle(api.binding, "GroupActions");
     api.slot_id = field_handle(api.slot, "SlotId");
-    api.slot_multi = field_handle(api.slot, "MultiTouch");
     api.slot_style = field_handle(api.slot, "Style");
     api.slot_kind = field_handle(api.slot_type, "ControlType");
     api.active_control = field_handle(api.panel, "ActiveControl");
@@ -1150,7 +1009,30 @@ static bool resolve_api(void) {
     api.gui_runtime = field_handle(gui, "GUIVirtualInputController");
     patch_handle_t controller = type_handle("GUIVirtualInputController", "");
     if (!controller) return false;
+    api.controller_type = controller;
     api.ui_open = method_handle(controller, "get_InGameUIOpen", 0);
+    api.button_config_type = type_handle("VirtualControlsButtonConfiguration_Layout", "");
+    api.button_styles = field_handle(api.button_config_type, "ButtonStyles");
+    api.button_config = method_handle(api.slot_type, "get_ButtonConfiguration", 0);
+    api.green_layout = field_handle(api.button_config_type, "GreenLayout");
+    patch_handle_t button_layout = type_handle("Button_Layout", "");
+    api.slot_anchor = field_handle(api.slot, "AnchorControl");
+    api.slot_location = field_handle(api.slot, "Location");
+    api.layout_anchor = field_handle(button_layout, "AnchorControl");
+    api.layout_location = field_handle(button_layout, "Location");
+    api.slot_multi = field_handle(api.slot, "MultiTouch");
+    api.hit_test = method_handle(api.quick, "IsCursorOver", 2);
+    api.quick_actions = field_handle(controller, "QuickActionControlFromLayoutControl");
+    api.control_types = field_handle(controller, "ButtonControlFromLayoutControl");
+    api.pressed = field_handle(controller, "Pressed");
+    api.was_pressed = field_handle(controller, "WasPressed");
+    api.scale = field_handle(controller, "Scale");
+    api.group_states = field_handle(controller, "GroupStates");
+    api.group_pressed_index = field_handle(
+        need_handle(patchlib_type_get_inner_type(controller, "GroupControlState"),
+                    "GroupControlState"), "pressedIndex");
+    api.group_lookup = method_handle(patchlib_field_get_type_handle(api.group_states),
+                                     "TryGetValue", 2);
 
     api.manager_instance = field_handle(api.manager, "Instance");
     api.cursor_id = field_handle(api.cursor, "Id");
@@ -1159,15 +1041,13 @@ static bool resolve_api(void) {
     api.cursor_old = field_handle(api.cursor, "WasDown");
     api.cursor_ignore = field_handle(api.cursor, "Ignore");
     api.cursor_world = field_handle(api.cursor, "IgnoreForWorld");
-    api.cursor_layer = field_handle(api.cursor, "InputLayer");
-    api.group_capture =
-        method_handle(controller, "UpdateCursorGroupControl", 7);
 
     patch_handle_t utils = type_handle("Utils", "Terraria");
     if (!utils) return false;
     api.rect = method_handle(utils, "DrawInvBG", 3);
     api.text = method_handle(utils, "DrawBorderString", 8);
     api.get_region = method_handle(api.quick, "GetRegionWithoutPicking", 1);
+    api.draw_frame = method_handle(api.quick, "DrawFrame", 5);
     /* 原生按钮的按下/禁用外观由静态强制状态驱动 */
     api.quick_force = field_handle(api.quick, "ForceOverrideState");
     api.quick_state = field_handle(api.quick, "ForcedState");
@@ -1240,7 +1120,7 @@ static bool native_overlay_prefix(patch_handle_t setting, void **arguments,
         active_key(setting, key, sizeof(key));
         button_action_t *action = button_state_find_action_by_key(&state, key);
         if (action && result) {
-            *(int *)result = native_action_base + (int)(action - state.actions);
+            *(int *)result = PE_LAYOUT_BASE + action->native_slot;
             return true;
         }
         return false;
@@ -1261,7 +1141,7 @@ static bool native_overlay_prefix(patch_handle_t setting, void **arguments,
             }
         } else if (source >= 0 &&
                    (size_t)(source - (int)original_count) < state.action_count) {
-            value = native_action_base + source - (int)original_count;
+            value = PE_LAYOUT_BASE + state.actions[source - (int)original_count].native_slot;
         }
         if (!patchlib_array_set(expanded, (size_t)cell, &value)) return false;
     }
@@ -1285,7 +1165,7 @@ static bool native_overlay_prefix(patch_handle_t setting, void **arguments,
     active_key(setting, key, sizeof(key));
     button_action_t *action = button_state_find_action_by_key(&state, key);
     if (action && result) {
-        *(int *)result = native_action_base + (int)(action - state.actions);
+        *(int *)result = PE_LAYOUT_BASE + action->native_slot;
         return true;
     }
     return false;
@@ -1313,7 +1193,7 @@ static int current_native_value(int index) {
         int value = unbound_action;
         if (!groups || index >= 4 ||
             (size_t)index >= patchlib_array_length(groups) ||
-            !patchlib_array_at(groups, (size_t)index, &value)) {
+            !patchlib_array_at(groups, (size_t)binding_index(index), &value)) {
             return empty_option;
         }
         return value;
@@ -1326,38 +1206,32 @@ static bool update_prefix(patch_handle_t setting, void **arguments,
                           void *result) {
     (void)signature;
     (void)result;
-    const int requested =
-        arguments && arguments[0] ? *(int *)arguments[0] : empty_option;
-    if (arguments && arguments[0]) {
-        button_action_t *action = action_from_native_id(requested);
-        if (action) {
-            char profile[1024];
-            char slot[1024];
-            profile_key(profile, sizeof(profile));
-            setting_slot(setting, slot, sizeof(slot));
-            push_change("", "");
-            if (profile[0] == '\0' || slot[0] == '\0') return true;
-            patch_handle_t edit = edit_object();
-            if (edit) invoke_void(api.add_undo, edit, NULL);
-            int value = unbound_action;
-            void *nested = &value;
-            selecting = true;
-            invoke_void(api.update_value, setting, &nested);
-            selecting = false;
-            button_state_set_binding(&state, profile, slot, action->key);
-            bindings_dirty = true;
-            return true;
-        }
-    }
-
+    push_change("", ""); /* UpdateValue 和 RemoveSlot 共用后置。 */
+    if (!arguments || !arguments[0]) return false;
+    const int requested = *(int *)arguments[0];
     const int index = setting_index(setting);
-    if (!selecting && editing() && index != -2 && requested != current_native_value(index)) {
+    button_action_t *action = action_from_native_id(requested);
+    if (requested == empty_option ||
+        (is_extension_action(requested) && (!action || index == -2 || !prepare_native_tables()))) {
+        return true;
+    }
+    if (index != -2 && requested != current_native_value(index)) {
         char profile[1024];
         char slot[1024];
         profile_key(profile, sizeof(profile));
         setting_slot(setting, slot, sizeof(slot));
-        push_change(profile, slot);
+        if (profile[0] && slot[0]) {
+            if (action) {
+                if (!button_state_set_binding(&state, profile, slot, action->key)) return true;
+            } else {
+                button_state_erase_binding(&state, profile, slot);
+            }
+            bindings_dirty = true;
+        } else if (action) {
+            return true;
+        }
     }
+    /* 由原版写 Action / GroupActions，并记录原版撤销快照。 */
     return false;
 }
 
@@ -1462,6 +1336,7 @@ static void history_done(patch_handle_t instance, void **arguments, void *result
     (void)signature;
     history_transition = false;
     bindings_dirty = true;
+    sync_active_profile();
 }
 
 static void redo_clear(patch_handle_t instance, void **arguments, void *result,
@@ -1493,6 +1368,7 @@ static void cancel_postfix(patch_handle_t instance, void **arguments,
     (void)signature;
     const size_t before = state.bindings.count;
     button_state_cancel_edit(&state);
+    sync_profiles(PATCH_NULL, false);
     clear_input();
     bindings_dirty = true;
     report_binding_delta("cancel edit", before);
@@ -1501,7 +1377,6 @@ static void cancel_postfix(patch_handle_t instance, void **arguments,
 static void history_postfix(patch_handle_t instance, void **arguments,
                             void *result,
                             const patch_method_signature_t *signature) {
-    (void)instance;
     (void)arguments;
     (void)result;
     (void)signature;
@@ -1510,22 +1385,21 @@ static void history_postfix(patch_handle_t instance, void **arguments,
 
 static bool save_prefix(patch_handle_t instance, void **arguments,
                         const patch_method_signature_t *signature, void *result) {
-    (void)instance;
     (void)arguments;
     (void)signature;
     (void)result;
-    restore_render();
+    sync_profiles(instance, true);
     return false;
 }
 
 static void save_postfix(patch_handle_t instance, void **arguments, void *result,
                          const patch_method_signature_t *signature) {
-    (void)instance;
     (void)arguments;
     (void)result;
     (void)signature;
     bindings_dirty = true;
     save_store();
+    sync_profiles(instance, false);
     button_profile_cache_invalidate(&profile_cache);
 }
 
@@ -1536,7 +1410,6 @@ static void save_postfix(patch_handle_t instance, void **arguments, void *result
 static void reset_postfix(patch_handle_t instance, void **arguments,
                           void *result,
                           const patch_method_signature_t *signature) {
-    (void)instance;
     (void)arguments;
     (void)result;
     (void)signature;
@@ -1546,6 +1419,7 @@ static void reset_postfix(patch_handle_t instance, void **arguments,
     }
     clear_input();
     button_profile_cache_invalidate(&profile_cache);
+    sync_profiles(instance, false);
 }
 
 static void copy_postfix(patch_handle_t instance, void **arguments,
@@ -1571,6 +1445,7 @@ static void paste_postfix(patch_handle_t instance, void **arguments,
     profile_key(profile, sizeof(profile));
     const size_t before = state.bindings.count;
     button_state_paste_profile(&state, profile);
+    sync_active_profile();
     clear_input();
     bindings_dirty = true;
     report_binding_delta("paste profile", before);
@@ -1588,6 +1463,7 @@ static void default_postfix(patch_handle_t instance, void **arguments,
     profile_key(profile, sizeof(profile));
     const size_t before = state.bindings.count;
     button_state_clear_profile(&state, profile);
+    sync_active_profile();
     clear_input();
     bindings_dirty = true;
     report_binding_delta("restore defaults", before);
@@ -1609,7 +1485,8 @@ static void install_manager(void) {
     if (ready) return;
     reason[0] = '\0';
     button_profile_cache_init(&profile_cache);
-    if (!il2cpp_gchandle_new || !il2cpp_gchandle_free) {
+    if (!il2cpp_gchandle_new || !il2cpp_gchandle_free || !il2cpp_runtime_class_init ||
+        !il2cpp_gc_wbarrier_set_field) {
         copy_text(reason, sizeof(reason),
                   "IL2CPP GC retention API unavailable");
         return;
@@ -1652,20 +1529,12 @@ static void install_manager(void) {
         add_hook(api.update_value, update_prefix, change_postfix) &&
         add_hook(method_handle(editor, "RemoveSlot", 1), remove_slot_prefix,
                  change_postfix) &&
-        add_hook(method_handle(controller, "Draw", 0), runtime_prefix,
-                 runtime_postfix) &&
-        add_hook(method_handle(controller, "UpdateControlVisibilityRegions", 1),
-                 runtime_prefix, runtime_postfix) &&
-        add_hook(method_handle(controller, "DetermineButtonVisible", 3),
-                 visible_prefix, NULL) &&
-        add_hook(method_handle(controller, "DrawButtonControl", 4), slot_prefix,
-                 slot_postfix) &&
-        add_hook(method_handle(controller, "DrawGroupControl", 4), group_prefix,
-                 group_postfix) &&
-        add_hook(method_handle(controller, "DetermineGroupVisible", 3),
-                 group_visible_prefix, NULL) &&
-        add_hook(method_handle(controller, "UpdateCursor", 1),
-                 group_cursor_prefix, NULL) &&
+        add_hook(method_handle(api.styles, "SetActiveProfile", 1), NULL, profile_postfix) &&
+        add_hook(method_handle(api.styles, "LoadConfiguration", 1), NULL, profile_postfix) &&
+        add_hook(method_handle(api.styles, "GetShareCode", 1), share_prefix, share_postfix) &&
+        add_hook(method_handle(controller, "Update", 1), input_prefix, input_postfix) &&
+        add_hook(method_handle(controller, "HandleTouchCursorDown", 3), touch_down_prefix, NULL) &&
+        add_hook(method_handle(api.binding, "get_ReboundAction", 0), rebound_prefix, NULL) &&
         add_hook(method_handle(api.quick, "Draw", 6), quick_prefix,
                  quick_postfix) &&
         add_hook(method_handle(api.manager, "UpdateCursorList", 0), NULL,
@@ -1701,7 +1570,6 @@ static void install_manager(void) {
 
     if (!ok) {
         uninstall_hooks();
-        restore_render();
         clear_input();
         button_image_clear();
         return;
@@ -1714,17 +1582,17 @@ static void install_manager(void) {
 }
 
 static void shutdown_manager(void) {
+    sync_profiles(PATCH_NULL, true);
     uninstall_hooks();
     ready = false;
-    restore_render();
     restore_native_options();
     clear_input();
-    drawing_clear();
+    quick_drawing_count = 0;
     native_action_draw_count = 0;
     change_count = 0;
-    runtime_depth = 0;
+    native_tables_ready = false;
+    input_updates = false;
     history_transition = false;
-    selecting = false;
     save_store();
     button_profile_cache_invalidate(&profile_cache);
     button_image_clear();
@@ -1784,6 +1652,10 @@ bool terraria_button_manager_register(const terraria_button_desc_t *desc) {
         button_state_find_action(&state, owner, desc->id)) {
         return false;
     }
+    if (!prepare_native_tables()) {
+        copy_text(reason, sizeof(reason), "native touch table expansion failed");
+        return false;
+    }
 
     char icon_id[768] = "";
     if (desc->icon) {
@@ -1815,10 +1687,8 @@ bool terraria_button_manager_unregister(const terraria_button_scope_t *scope, co
     if (!id) return false;
     button_action_t *action = button_state_find_action(&state, owner, id);
     if (!action) return false;
-    char key[513];
-    copy_text(key, sizeof(key), action->key);
     if (action->icon_id[0]) button_image_release(action->icon_id);
-    invalidate_action(key);
+    clear_native_slot(runtime_controller(), action->native_slot);
     if (!button_state_unregister_action(&state, owner, id)) return false;
     refresh_modules();
     return true;
@@ -1868,7 +1738,7 @@ bool terraria_button_manager_set_enabled(const terraria_button_scope_t *scope, c
     if (!button_scope_key(scope, owner)) return false;
     button_action_t *action = button_state_find_action(&state, owner, id);
     if (!button_state_set_action_enabled(action, value)) return false;
-    if (!value) invalidate_action(action->key);
+    if (!value) clear_native_slot(runtime_controller(), action->native_slot);
     return true;
 }
 
@@ -1878,7 +1748,7 @@ bool terraria_button_manager_set_visible(const terraria_button_scope_t *scope, c
     if (!button_scope_key(scope, owner)) return false;
     button_action_t *action = button_state_find_action(&state, owner, id);
     if (!button_state_set_action_visible(action, value)) return false;
-    if (!value) invalidate_action(action->key);
+    if (!value) clear_native_slot(runtime_controller(), action->native_slot);
     return true;
 }
 
@@ -2244,8 +2114,7 @@ static void poll_native_scroll(void) {
                         contains(entry->cells[cell], position.x, position.y)) {
                         int action = entry->cell_ids[cell];
                         if (action != empty_option &&
-                            (action < native_action_base ||
-                             action_from_native_id(action))) {
+                            (!is_extension_action(action) || action_from_native_id(action))) {
                             void *argument = &action;
                             invoke_void(api.update_value, entry->setting,
                                         &argument);
@@ -2315,7 +2184,7 @@ static bool native_texture_prefix(patch_handle_t instance, void **arguments,
     }
     int id = *(int *)arguments[0];
     if (id == empty_option) {
-        *(int *)arguments[0] = carrier_action;
+        *(int *)arguments[0] = unbound_action;
         return false;
     }
     button_action_t *action = action_from_native_id(id);
@@ -2324,7 +2193,7 @@ static bool native_texture_prefix(patch_handle_t instance, void **arguments,
     patch_handle_t *out_texture = *(patch_handle_t **)arguments[1];
     button_rect_t *out_rect = *(button_rect_t **)arguments[2];
     if (!action->icon_id[0]) {
-        *(int *)arguments[0] = carrier_action;
+        *(int *)arguments[0] = legacy_carrier_action;
         return false;
     }
     int width = 0;
@@ -2338,7 +2207,7 @@ static bool native_texture_prefix(patch_handle_t instance, void **arguments,
      * it. If both uploads fail, let GetControlTextureFrame resolve a built-in
      * icon instead of claiming that we supplied a valid custom texture. */
     if (!texture || width <= 0 || height <= 0 || !out_texture || !out_rect) {
-        *(int *)arguments[0] = carrier_action;
+        *(int *)arguments[0] = legacy_carrier_action;
         return false;
     }
     if (out_texture) *out_texture = texture;
@@ -2358,39 +2227,6 @@ static bool value_prefix(patch_handle_t setting, void **arguments,
     if (!action) return false;
     *(patch_handle_t *)result = patchlib_string_create(action->name);
     return true;
-}
-
-static bool visible_prefix(patch_handle_t instance, void **arguments,
-                           const patch_method_signature_t *signature,
-                           void *result) {
-    (void)instance;
-    (void)signature;
-    if (!arguments || !arguments[2] || !result) return false;
-    char key[513];
-    custom_slot(*(patch_handle_t *)arguments[2], key, sizeof(key));
-    button_action_t *action = button_state_find_action_by_key(&state, key);
-    if (!action) return false;
-    *(bool *)result = action->visible && !ui_blocked();
-    return true;
-}
-
-static bool slot_prefix(patch_handle_t instance, void **arguments,
-                        const patch_method_signature_t *signature, void *result) {
-    (void)instance;
-    (void)signature;
-    (void)result;
-    if (drawing_count >= BUTTON_MAX_DRAW_STACK) return false;
-    patch_handle_t slot =
-        arguments && arguments[1] ? *(patch_handle_t *)arguments[1] : PATCH_NULL;
-    button_draw_context_t *context = &drawing[drawing_count++];
-    memset(context, 0, sizeof(*context));
-    custom_slot(slot, context->key, sizeof(context->key));
-    if (slot) {
-        copy_managed_string(context->slot, sizeof(context->slot),
-                            field_read_handle(api.slot_id, slot));
-        context->multi = field_read_bool(api.slot_multi, slot);
-    }
-    return false;
 }
 
 /* 画一颗 Mod 按钮的图标/文字。必须在批处理有效期间调用
@@ -2415,260 +2251,15 @@ static void draw_mod_button_face(const button_action_t *action,
     }
 }
 
-static void slot_postfix(patch_handle_t instance, void **arguments, void *result,
-                         const patch_method_signature_t *signature) {
-    (void)instance;
-    (void)arguments;
-    (void)result;
-    (void)signature;
-    if (drawing_count > 0) --drawing_count;
-}
-
-static button_group_input_t *group_input_find(const char *id) {
-    for (size_t i = 0; i < BUTTON_MAX_GROUP_INPUTS; ++i) {
-        if (group_inputs[i].used && strcmp(group_inputs[i].id, id) == 0) {
-            return &group_inputs[i];
-        }
-    }
-    return NULL;
-}
-
-static button_group_input_t *group_input_allocate(const char *id) {
-    for (size_t i = 0; i < BUTTON_MAX_GROUP_INPUTS; ++i) {
-        if (!group_inputs[i].used) {
-            memset(&group_inputs[i], 0, sizeof(group_inputs[i]));
-            group_inputs[i].used = true;
-            copy_text(group_inputs[i].id, sizeof(group_inputs[i].id), id);
-            return &group_inputs[i];
-        }
-    }
-    return NULL;
-}
-
-static bool group_visible_prefix(patch_handle_t instance, void **arguments,
-                                 const patch_method_signature_t *signature,
-                                 void *result) {
-    (void)instance;
-    (void)signature;
-    if (!arguments || !arguments[1] || !result ||
-        (!editing() && ui_blocked())) return false;
-    patch_handle_t binding = *(patch_handle_t *)arguments[1];
-    for (int i = 0; i < 4; ++i) {
-        char key[513];
-        custom_binding(binding, i, key, sizeof(key));
-        button_action_t *action = button_state_find_action_by_key(&state, key);
-        if (action && action->visible) {
-            *(bool *)result = true;
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool group_prefix(patch_handle_t instance, void **arguments,
-                         const patch_method_signature_t *signature,
-                         void *result) {
-    (void)instance;
-    (void)signature;
-    (void)result;
-    if (group_drawing_count >= BUTTON_MAX_DRAW_STACK) return false;
-    button_group_draw_t *draw = &group_drawing[group_drawing_count++];
-    memset(draw, 0, sizeof(*draw));
-    draw->restore_from = render_group_count;
-
-    patch_handle_t binding =
-        arguments && arguments[0] ? *(patch_handle_t *)arguments[0] : PATCH_NULL;
-    patch_handle_t config =
-        arguments && arguments[1] ? *(patch_handle_t *)arguments[1] : PATCH_NULL;
-    const int slot_index =
-        arguments && arguments[2] ? *(int *)arguments[2] : 0;
-    patch_handle_t groups =
-        binding ? field_read_handle(api.binding_groups, binding) : PATCH_NULL;
-    if (!groups || patchlib_array_length(groups) < 4) return false;
-
-    char slot[1024];
-    char profile[1024];
-    copy_managed_string(slot, sizeof(slot),
-                        field_read_handle(api.binding_slot, binding));
-    profile_key(profile, sizeof(profile));
-    char input_id[1536];
-    snprintf(input_id, sizeof(input_id), "%s\n%s", profile, slot);
-    button_group_input_t *input = group_input_find(input_id);
-    if (input && (input->binding != binding || input->config != config)) {
-        release_group_input(input);
-        input = NULL;
-    }
-    if (input) {
-        input->tick = tick;
-        input->slot = slot_index;
-    } else {
-        input = group_input_allocate(input_id);
-        if (input) {
-            input->binding = binding;
-            input->config = config;
-            input->slot = slot_index;
-            copy_text(input->profile, sizeof(input->profile), profile);
-            input->tick = tick;
-            input->binding_pin =
-                il2cpp_gchandle_new ? il2cpp_gchandle_new(binding, false) : NULL;
-            input->config_pin =
-                il2cpp_gchandle_new ? il2cpp_gchandle_new(config, false) : NULL;
-            if (!input->binding_pin || !input->config_pin) {
-                release_group_input(input);
-                input = NULL;
-            }
-        }
-    }
-
-    for (int i = 0; i < 4; ++i) {
-        char key[513];
-        char subslot[1024];
-        custom_binding(binding, i, key, sizeof(key));
-        group_slot(slot, i, subslot, sizeof(subslot));
-        button_action_t *action = button_state_find_action_by_key(&state, key);
-        int value = unbound_action;
-        if (!patchlib_array_at(groups, (size_t)i, &value)) continue;
-
-        if (action && action->visible && (editing() || !ui_blocked()) &&
-            render_group_count < BUTTON_MAX_GROUP_BINDINGS) {
-            render_groups[render_group_count++] =
-                (button_render_group_t){groups, (size_t)i};
-            int carrier = carrier_action;
-            patchlib_array_set(groups, (size_t)i, &carrier);
-            value = carrier;
-        } else {
-            key[0] = '\0';
-        }
-        if (value != unbound_action && draw->next < 4) {
-            button_draw_context_t *context = &draw->entries[draw->next++];
-            copy_text(context->key, sizeof(context->key), key);
-            copy_text(context->slot, sizeof(context->slot), subslot);
-            context->multi =
-                config ? field_read_bool(api.slot_multi, config) : false;
-        }
-    }
-    /* Building entries advances next; GUIQuickActionButton.Draw consumes the
-     * same entries afterward. Start consumption at the first outer button. */
-    draw->next = 0;
-    return false;
-}
-
-static void restore_groups(size_t from) {
-    int value = unbound_action;
-    while (render_group_count > from) {
-        button_render_group_t group = render_groups[--render_group_count];
-        patchlib_array_set(group.array, group.index, &value);
-    }
-}
-
-static void group_postfix(patch_handle_t instance, void **arguments,
-                          void *result,
-                          const patch_method_signature_t *signature) {
-    (void)instance;
-    (void)arguments;
-    (void)result;
-    (void)signature;
-    if (group_drawing_count == 0) return;
-    const size_t from =
-        group_drawing[--group_drawing_count].restore_from;
-    restore_groups(from);
-    if (ready) {
-        sync_input();
-    } else {
-        clear_input();
-    }
-}
-
-static button_vec2_t adjust_position(button_vec2_t position) {
-    typedef button_vec2_t (*adjust_fn_t)(button_vec2_t);
-    adjust_fn_t adjust =
-        (adjust_fn_t)patchlib_method_get_pointer(api.adjust);
-    return adjust ? adjust(position) : position;
-}
-
-static bool group_cursor_prefix(patch_handle_t controller, void **arguments,
-                                const patch_method_signature_t *signature,
-                                void *result) {
-    (void)signature;
-    (void)result;
-    patch_handle_t cursor =
-        (patch_handle_t)button_hook_group_cursor_argument(arguments);
-    if (!cursor || in_menu() || editing() || ui_blocked() ||
-        !field_read_bool(api.cursor_down, cursor) ||
-        field_read_bool(api.cursor_old, cursor) ||
-        field_read_bool(api.cursor_ignore, cursor) ||
-        field_read_handle(api.cursor_layer, cursor)) {
-        return false;
-    }
-
-    button_vec2_t position = {0.0f, 0.0f};
-    field_read(api.cursor_pos, cursor, &position, sizeof(position));
-    position = adjust_position(position);
-    char profile[1024];
-    profile_key(profile, sizeof(profile));
-    typedef void (*capture_fn_t)(void *, button_vec2_t, void *, int, void *,
-                                 void *, bool, float *);
-    capture_fn_t capture =
-        (capture_fn_t)patchlib_method_get_pointer(api.group_capture);
-    if (!capture) return false;
-
-    for (size_t input_index = 0; input_index < BUTTON_MAX_GROUP_INPUTS;
-         ++input_index) {
-        button_group_input_t *input = &group_inputs[input_index];
-        if (!input->used || strcmp(input->profile, profile) != 0 ||
-            tick - input->tick > 1) {
-            continue;
-        }
-        patch_handle_t groups =
-            field_read_handle(api.binding_groups, input->binding);
-        if (!groups || patchlib_array_length(groups) < 4) continue;
-        bool all_unbound = true;
-        bool custom = false;
-        for (int i = 0; i < 4; ++i) {
-            int value = unbound_action;
-            patchlib_array_at(groups, (size_t)i, &value);
-            all_unbound = all_unbound && value == unbound_action;
-            char key[513];
-            custom_binding(input->binding, i, key, sizeof(key));
-            button_action_t *action =
-                button_state_find_action_by_key(&state, key);
-            custom = custom || (action && action->visible);
-        }
-        if (!all_unbound || !custom) continue;
-
-        const size_t from = render_group_count;
-        for (int i = 0; i < 4; ++i) {
-            char key[513];
-            custom_binding(input->binding, i, key, sizeof(key));
-            button_action_t *action =
-                button_state_find_action_by_key(&state, key);
-            if (!action || !action->visible ||
-                render_group_count >= BUTTON_MAX_GROUP_BINDINGS) {
-                continue;
-            }
-            render_groups[render_group_count++] =
-                (button_render_group_t){groups, (size_t)i};
-            int carrier = carrier_action;
-            patchlib_array_set(groups, (size_t)i, &carrier);
-        }
-        float size = 0.0f;
-        capture(controller, position, cursor, input->slot, input->binding,
-                input->config, false, &size);
-        restore_groups(from);
-        if (field_read_handle(api.cursor_layer, cursor)) break;
-    }
-    return false;
-}
-
 /* 让原生按钮按我们按键的状态来画：按下 -> Pressed，禁用 -> Disabled，其余 Normal。
  * InteractionState 枚举顺序是 Disabled=0, Pressed=1, Normal=2。
  * 值保存在 draw->old_* 里，postfix 立刻恢复，原生按钮不受影响。 */
 static void force_draw_state(button_quick_draw_t *draw,
-                             const button_action_t *action) {
+                             const button_action_t *action, bool pressed) {
     if (!api.quick_force || !api.quick_state) return;
     draw->old_force = field_read_bool(api.quick_force, PATCH_NULL);
     draw->old_state = field_read_int(api.quick_state, PATCH_NULL);
-    const int forced = !action->enabled ? 0 : (draw->pressed ? 1 : 2);
+    const int forced = !action->enabled ? 0 : (pressed ? 1 : 2);
     const bool enable = true;
     if (!field_write(api.quick_force, PATCH_NULL, &enable, sizeof(enable)) ||
         !field_write(api.quick_state, PATCH_NULL, &forced, sizeof(forced))) {
@@ -2690,129 +2281,242 @@ static void restore_draw_state(const button_quick_draw_t *draw) {
 }
 
 static bool quick_prefix(patch_handle_t instance, void **arguments,
-                         const patch_method_signature_t *signature,
-                         void *result) {
+                         const patch_method_signature_t *signature, void *result) {
     (void)instance;
     (void)signature;
     (void)result;
-    if (quick_drawing_count >= BUTTON_MAX_DRAW_STACK) return false;
-    button_quick_draw_t *draw = &quick_drawing[quick_drawing_count++];
-    memset(draw, 0, sizeof(*draw));
-    if (group_drawing_count > 0) {
-        button_group_draw_t *group = &group_drawing[group_drawing_count - 1];
-        draw->radial = true;
-        if (group->next < 4) draw->context = group->entries[group->next++];
-    } else if (drawing_count > 0) {
-        draw->context = drawing[drawing_count - 1];
-    }
-    button_action_t *action =
-        button_state_find_action_by_key(&state, draw->context.key);
-    if (!action || !arguments) return false;
-    /* 原生 Draw 用跳转表按 actionType 逐个动作画图标（carrier 27 会画盔甲套装图），
-     * ignoreIcon 管不到那些 case。传一个越界值（> Unbound=35）让它走 default：
-     * 只画按钮底、不画任何图标，图标由 quick_postfix 自己画。 */
-    if (arguments[0]) *(int *)arguments[0] = 36;
-    draw->pressed = action->held;
-    if (arguments[2]) {
-        if (draw->radial) {
-            draw->pressed = *(bool *)arguments[2];
-        } else {
-            *(bool *)arguments[2] = draw->pressed;
+    if (quick_drawing_count++ >= BUTTON_MAX_DRAW_STACK) return false;
+    button_quick_draw_t *draw = &quick_drawing[quick_drawing_count - 1];
+    *draw = (button_quick_draw_t){0};
+    if (!ready || !arguments || !arguments[0]) return false;
+    const int id = *(int *)arguments[0];
+    button_action_t *action = action_from_slot(id - PE_QUICK_BASE);
+    if (!action) return false;
+    if (!action->visible && !editing()) return true;
+    /* 普通按钮与轮盘都由原版 DrawFrame 放置图标；轮盘使用自己的缩放和坐标系。 */
+    if (action->icon_id[0] && arguments[1] && arguments[3]) {
+        int width = 0, height = 0;
+        patch_handle_t layout = *(patch_handle_t *)arguments[1];
+        float *scale = *(float **)arguments[3];
+        patch_handle_t texture = button_image_texture(action->icon_id, &width, &height);
+        typedef void (*draw_frame_fn_t)(patch_handle_t, patch_handle_t, button_rect_t,
+                                        int, float *, patch_handle_t);
+        draw_frame_fn_t frame = (draw_frame_fn_t)patchlib_method_get_pointer(api.draw_frame);
+        if (frame && layout && scale && texture && width > 0 && height > 0) {
+            const bool pressed = arguments[2] && *(bool *)arguments[2];
+            const int interaction = !action->enabled ? 0 : pressed ? 1 : 2;
+            force_draw_state(draw, action, pressed);
+            frame(layout, texture, (button_rect_t){0, 0, width, height},
+                  interaction, scale, api.draw_frame);
+            return true;
         }
     }
+    draw->action_id = id;
+    /* 自定义图标编号走原版通用按钮背景，再绘制 Mod 图标。 */
     if (arguments[4]) *(bool *)arguments[4] = true;
     if (arguments[5]) *(bool *)arguments[5] = true;
-    force_draw_state(draw, action);
+    force_draw_state(draw, action, arguments[2] && *(bool *)arguments[2]);
     return false;
 }
 
-static void quick_postfix(patch_handle_t instance, void **arguments,
-                          void *result,
+static void quick_postfix(patch_handle_t instance, void **arguments, void *result,
                           const patch_method_signature_t *signature) {
     (void)instance;
     (void)result;
     (void)signature;
-    if (quick_drawing_count == 0) return;
-    button_quick_draw_t draw = quick_drawing[--quick_drawing_count];
-    restore_draw_state(&draw);
-    if (!ready || !arguments || !arguments[1]) return;
-    button_action_t *action =
-        button_state_find_action_by_key(&state, draw.context.key);
-    if (!action || !action->visible) return;
-    button_rect_t bounds =
-        region_from_layout(*(patch_handle_t *)arguments[1]);
-    if (bounds.width <= 0 || bounds.height <= 0) return;
-
-    /* 原生只画按钮底（我们把自身图标换成了透明图），脸和图标由这里画 */
-    draw_mod_button_face(action, bounds);
-
-    char profile[1024];
-    profile_key(profile, sizeof(profile));
-    if (draw.radial) {
-        if (draw.pressed && action->enabled &&
-            radial_held_count < BUTTON_STATE_MAX_ACTIONS) {
-            copy_text(radial_held[radial_held_count].key,
-                      sizeof(radial_held[radial_held_count].key), action->key);
-            radial_held[radial_held_count].tick = tick;
-            ++radial_held_count;
-        } else {
-            for (size_t i = 0; i < radial_held_count; ++i) {
-                if (strcmp(radial_held[i].key, action->key) == 0 &&
-                    radial_held[i].tick < tick) {
-                    radial_held[i] = radial_held[--radial_held_count];
-                    break;
-                }
-            }
-        }
-    } else {
-        add_region(bounds, action->key, profile, draw.context.slot,
-                   draw.context.multi);
+    if (!quick_drawing_count || --quick_drawing_count >= BUTTON_MAX_DRAW_STACK) return;
+    const button_quick_draw_t *draw = &quick_drawing[quick_drawing_count];
+    restore_draw_state(draw);
+    button_action_t *action = action_from_slot(draw->action_id - PE_QUICK_BASE);
+    if (action && action->visible && arguments && arguments[1]) {
+        draw_mod_button_face(action, region_from_layout(*(patch_handle_t *)arguments[1]));
     }
 }
 
-static bool runtime_prefix(patch_handle_t instance, void **arguments,
-                           const patch_method_signature_t *signature,
-                           void *result) {
-    (void)instance;
-    (void)arguments;
-    (void)signature;
-    (void)result;
-    ++runtime_depth;
-    if (runtime_depth != 1) return false;
-    patch_handle_t profile = profile_handle();
-    patch_handle_t controls =
-        profile ? field_read_handle(api.profile_controls, profile) : PATCH_NULL;
-    if (!controls) return false;
+static void sync_layout_slot(patch_handle_t binding, patch_handle_t groups, int index,
+                             const char *profile, const char *slot, bool for_save) {
+    int old;
+    if (index < 0) {
+        old = field_read_int(api.binding_action, binding);
+    } else if (!groups || (size_t)index >= patchlib_array_length(groups) ||
+               !patchlib_array_at(groups, (size_t)index, &old)) {
+        return;
+    }
+    if (old != unbound_action && old != legacy_carrier_action && !is_extension_action(old)) return;
+    const char *key = button_state_get_binding(&state, profile, slot);
+    if (old == legacy_carrier_action && !key[0]) return;
+    button_action_t *action = !for_save && native_tables_ready
+        ? button_state_find_action_by_key(&state, key) : NULL;
+    int value = action ? PE_LAYOUT_BASE + action->native_slot : unbound_action;
+    if (old == value) return;
+    if (index < 0) field_write(api.binding_action, binding, &value, sizeof(value));
+    else patchlib_array_set(groups, (size_t)index, &value);
+}
+
+/* 动作编号常驻原版布局；只有存档 / 分享时才去掉会话编号。 */
+static void sync_profile(patch_handle_t profile, bool for_save) {
+    if (!profile) return;
+    patch_handle_t controls = field_read_handle(api.profile_controls, profile);
+    if (!controls) return;
+    char id[1024];
+    copy_managed_string(id, sizeof(id), field_read_handle(api.profile_id, profile));
     const size_t count = patchlib_array_length(controls);
-    const size_t limit = count < 2048 ? count : 2048;
-    for (size_t i = 0; i < limit; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         patch_handle_t binding = PATCH_NULL;
         if (!patchlib_array_at(controls, i, &binding) || !binding) continue;
-        char key[513];
-        custom_binding(binding, -1, key, sizeof(key));
-        button_action_t *action = button_state_find_action_by_key(&state, key);
-        if (action && action->visible && !ui_blocked() &&
-            render_binding_count < BUTTON_MAX_RENDER_BINDINGS) {
-            render_bindings[render_binding_count++] = binding;
-            const int carrier = carrier_action;
-            field_write(api.binding_action, binding, &carrier, sizeof(carrier));
+        char slot[1024];
+        copy_managed_string(slot, sizeof(slot), field_read_handle(api.binding_slot, binding));
+        if (!slot[0]) continue;
+        sync_layout_slot(binding, PATCH_NULL, -1, id, slot, for_save);
+        patch_handle_t groups = field_read_handle(api.binding_groups, binding);
+        for (int j = 0; groups && j < 4; ++j) {
+            char child[1024];
+            group_slot(slot, j, child, sizeof(child));
+            sync_layout_slot(binding, groups, binding_index(j), id, child, for_save);
         }
     }
+}
+
+static void sync_profiles(patch_handle_t styles, bool for_save) {
+    if (!ready) return;
+    if (!styles) styles = field_read_handle(api.styles_instance, PATCH_NULL);
+    if (!styles) return;
+    if (!for_save && state.action_count) {
+        patch_handle_t controller = runtime_controller();
+        if (controller && !prepare_native_controller(controller)) return;
+    }
+    patch_handle_t profiles = field_read_handle(api.profiles, styles);
+    const size_t count = profiles ? patchlib_array_length(profiles) : 0;
+    for (size_t i = 0; i < count; ++i) {
+        patch_handle_t profile = PATCH_NULL;
+        if (patchlib_array_at(profiles, i, &profile)) sync_profile(profile, for_save);
+    }
+}
+
+static void sync_active_profile(void) {
+    if (ready) sync_profile(profile_handle(), false);
+}
+
+static void profile_postfix(patch_handle_t instance, void **arguments, void *result,
+                            const patch_method_signature_t *signature) {
+    (void)arguments;
+    (void)result;
+    (void)signature;
+    button_profile_cache_invalidate(&profile_cache);
+    sync_profiles(instance, false);
+    clear_input();
+}
+
+static bool share_prefix(patch_handle_t instance, void **arguments,
+                         const patch_method_signature_t *signature, void *result) {
+    (void)instance;
+    (void)signature;
+    (void)result;
+    if (ready && arguments && arguments[0]) sync_profile(*(patch_handle_t *)arguments[0], true);
     return false;
 }
 
-static void runtime_postfix(patch_handle_t instance, void **arguments,
-                            void *result,
-                            const patch_method_signature_t *signature) {
+static void share_postfix(patch_handle_t instance, void **arguments, void *result,
+                          const patch_method_signature_t *signature) {
     (void)instance;
+    (void)result;
+    (void)signature;
+    if (ready && arguments && arguments[0]) sync_profile(*(patch_handle_t *)arguments[0], false);
+}
+
+static int radial_selection(patch_handle_t controller, patch_handle_t slot) {
+    patch_handle_t groups = field_read_handle(api.group_states, controller);
+    patch_handle_t key = field_read_handle(api.slot_id, slot);
+    if (!groups || !key) return -1;
+    patch_handle_t group = PATCH_NULL;
+    patch_handle_t out = &group;
+    void *args[] = {&key, &out};
+    if (!invoke_bool(api.group_lookup, groups, args) || !group) return -1;
+    return field_read_int(api.group_pressed_index, group);
+}
+
+static bool touch_down_prefix(patch_handle_t controller, void **arguments,
+                              const patch_method_signature_t *signature, void *result) {
+    (void)signature;
+    (void)result;
+    if (!input_updates || !runtime_controls || !runtime_slots || !arguments ||
+        !arguments[0] || !arguments[1] || !arguments[2]) return false;
+    int index = *(int *)arguments[0];
+    patch_handle_t binding = PATCH_NULL, slot = PATCH_NULL;
+    if (index < 0 || (size_t)index >= patchlib_array_length(runtime_controls) ||
+        (size_t)index >= patchlib_array_length(runtime_slots) ||
+        !patchlib_array_at(runtime_controls, (size_t)index, &binding) || !binding ||
+        !patchlib_array_at(runtime_slots, (size_t)index, &slot) || !slot) return false;
+    patch_handle_t style = field_read_handle(api.slot_style, slot);
+    if (!style) return false;
+    const int kind = field_read_int(api.slot_kind, style);
+    int id = unbound_action;
+    if (kind == 1) {
+        id = field_read_int(api.binding_action, binding);
+    } else if (kind == 2) {
+        int selected = radial_selection(controller, slot);
+        if (selected < 0 || selected >= 4) return false;
+        patch_handle_t groups = field_read_handle(api.binding_groups, binding);
+        if (!groups || (size_t)selected >= patchlib_array_length(groups) ||
+            !patchlib_array_at(groups, (size_t)selected, &id)) return false;
+    }
+    button_action_t *action = action_from_slot(id - PE_LAYOUT_BASE);
+    if (!action) return false;
+    patch_handle_t cursor = *(patch_handle_t *)arguments[2];
+    if (cursor) field_write(api.cursor_world, cursor, &(bool){true}, sizeof(bool));
+    if (!action->enabled || !action->visible) return true;
+    if (kind == 1 && !field_read_bool(api.slot_multi, slot)) {
+        /* 普通按钮让拖出命中范围的手指松开，判定使用原版布局和命中函数。 */
+        patch_handle_t config = invoke_handle(api.button_config, style, NULL);
+        patch_handle_t layout = config ? field_read_handle(api.green_layout, config) : PATCH_NULL;
+        uint64_t anchor;
+        button_vec2_t location;
+        if (!layout || !field_read(api.slot_anchor, slot, &anchor, sizeof(anchor)) ||
+            !field_read(api.slot_location, slot, &location, sizeof(location))) return true;
+        field_write(api.layout_anchor, layout, &anchor, sizeof(anchor));
+        field_write(api.layout_location, layout, &location, sizeof(location));
+        typedef bool (*hit_fn_t)(button_vec2_t, patch_handle_t, patch_handle_t);
+        hit_fn_t hit = (hit_fn_t)patchlib_method_get_pointer(api.hit_test);
+        if (!hit || !hit(*(button_vec2_t *)arguments[1], layout, api.hit_test)) return true;
+    }
+    patchlib_array_set(field_read_handle(api.pressed, controller),
+                       PE_CONTROL_BASE + action->native_slot, &(bool){true});
+    return true;
+}
+
+static bool input_prefix(patch_handle_t instance, void **arguments,
+                         const patch_method_signature_t *signature, void *result) {
+    (void)arguments;
+    (void)signature;
+    (void)result;
+    if (!ready || !state.action_count || !prepare_native_controller(instance) ||
+        in_menu() || editing() || ui_blocked()) return false;
+    patch_handle_t profile = profile_handle();
+    patch_handle_t hardware = profile ? invoke_handle(api.profile_hardware, profile, NULL) : PATCH_NULL;
+    if (!hardware) return false;
+    runtime_controls = field_read_handle(api.profile_controls, profile);
+    runtime_slots = field_read_handle(api.hardware_slots, hardware);
+    input_updates = runtime_controls && runtime_slots;
+    return false;
+}
+
+static void input_postfix(patch_handle_t instance, void **arguments, void *result,
+                          const patch_method_signature_t *signature) {
+    bool held[BUTTON_STATE_MAX_ACTIONS] = {false};
+    if (input_updates) {
+        patch_handle_t pressed = field_read_handle(api.pressed, instance);
+        size_t count = pressed ? patchlib_array_length(pressed) : 0;
+        for (size_t i = 0; i < state.action_count; ++i) {
+            size_t index = PE_CONTROL_BASE + state.actions[i].native_slot;
+            if (index < count) patchlib_array_at(pressed, index, &held[i]);
+        }
+    }
+    button_state_sync_input(&state, held);
+    input_updates = false;
+    runtime_controls = runtime_slots = PATCH_NULL;
     (void)arguments;
     (void)result;
     (void)signature;
-    if (runtime_depth > 0) --runtime_depth;
-    if (runtime_depth == 0) {
-        restore_render();
-        drawing_clear();
-    }
 }
 
 static void tick_postfix(patch_handle_t instance, void **arguments, void *result,
@@ -2825,20 +2529,8 @@ static void tick_postfix(patch_handle_t instance, void **arguments, void *result
     load_store();
     save_store();
     button_image_begin_frame();
-    for (size_t i = 0; i < region_count;) {
-        if (tick - regions[i].tick > 2) {
-            regions[i] = regions[--region_count];
-        } else {
-            ++i;
-        }
-    }
-    for (size_t i = 0; i < BUTTON_MAX_GROUP_INPUTS; ++i) {
-        if (group_inputs[i].used && tick - group_inputs[i].tick > 2) {
-            release_group_input(&group_inputs[i]);
-        }
-    }
     if (editing()) report_layout_once();
-    if (in_menu() || editing()) button_state_sync_input(&state, NULL);
+    if (in_menu() || editing() || ui_blocked()) button_state_sync_input(&state, NULL);
 }
 
 static void poll_postfix(patch_handle_t instance, void **arguments, void *result,
@@ -2848,126 +2540,6 @@ static void poll_postfix(patch_handle_t instance, void **arguments, void *result
     (void)result;
     (void)signature;
     poll_native_scroll();
-    if (in_menu()) {
-        clear_input();
-        return;
-    }
-    patch_handle_t manager =
-        field_read_handle(api.manager_instance, PATCH_NULL);
-    if (!manager) {
-        clear_input();
-        return;
-    }
-    const bool in_editor = editing();
-    const bool blocked = !in_editor && ui_blocked();
-    if (blocked) {
-        normal_held_clear();
-        radial_held_clear();
-        button_state_reset_input(&state);
-        for (size_t i = 0; i < claim_count; ++i) claims[i].cancelled = true;
-    }
-
-    for (size_t i = 0; i < claim_count;) {
-        if (claims[i].released) {
-            claims[i] = claims[--claim_count];
-        } else {
-            ++i;
-        }
-    }
-
-    char profile[1024];
-    profile_key(profile, sizeof(profile));
-    bool held[BUTTON_STATE_MAX_ACTIONS];
-    memset(held, 0, sizeof(held));
-    bool live[BUTTON_MAX_CLAIMS];
-    memset(live, 0, sizeof(live));
-    int count = invoke_int(api.count, manager, NULL);
-    if (count < 0) count = 0;
-    if (count > 32) count = 32;
-
-    for (int index = 0; index < count; ++index) {
-        void *argument = &index;
-        patch_handle_t cursor = invoke_handle(api.at, manager, &argument);
-        if (!cursor) continue;
-        const int cursor_id = field_read_int(api.cursor_id, cursor);
-        button_vec2_t position = {0.0f, 0.0f};
-        field_read(api.cursor_pos, cursor, &position, sizeof(position));
-        position = adjust_position(position);
-        const bool down = field_read_bool(api.cursor_down, cursor);
-        const bool old = field_read_bool(api.cursor_old, cursor);
-
-        size_t claim_index = BUTTON_MAX_CLAIMS;
-        for (size_t i = 0; i < claim_count; ++i) {
-            if (claims[i].cursor == cursor_id) {
-                claim_index = i;
-                live[i] = true;
-                break;
-            }
-        }
-
-        if (claim_index == BUTTON_MAX_CLAIMS && down && !old &&
-            !in_editor && !blocked &&
-            !field_read_bool(api.cursor_ignore, cursor) &&
-            claim_count < BUTTON_MAX_CLAIMS) {
-            for (size_t i = 0; i < region_count; ++i) {
-                button_region_t *region = &regions[i];
-                button_action_t *action =
-                    button_state_find_action_by_key(&state, region->key);
-                if (!action || !action->visible ||
-                    strcmp(region->profile, profile) != 0 ||
-                    tick - region->tick > 2 ||
-                    !contains(region->bounds, position.x, position.y)) {
-                    continue;
-                }
-                bool cancelled = false;
-                if (!region->multi) {
-                    for (size_t other_index = 0; other_index < claim_count;
-                         ++other_index) {
-                        const button_claim_t *other = &claims[other_index];
-                        if (!other->released && !other->cancelled &&
-                            strcmp(other->region.profile, region->profile) == 0 &&
-                            strcmp(other->region.slot, region->slot) == 0) {
-                            cancelled = true;
-                            break;
-                        }
-                    }
-                }
-                button_claim_t *claim = &claims[claim_count++];
-                memset(claim, 0, sizeof(*claim));
-                claim->cursor = cursor_id;
-                claim->cancelled = cancelled;
-                claim->region = *region;
-                claim_index = claim_count - 1;
-                live[claim_index] = true;
-                break;
-            }
-        }
-        if (claim_index == BUTTON_MAX_CLAIMS) continue;
-
-        button_claim_t *claim = &claims[claim_index];
-        field_write(api.cursor_ignore, cursor, &(bool){true}, sizeof(bool));
-        field_write(api.cursor_world, cursor, &(bool){true}, sizeof(bool));
-        if (!contains(claim->region.bounds, position.x, position.y)) {
-            claim->cancelled = true;
-        }
-        button_action_t *action =
-            button_state_find_action_by_key(&state, claim->region.key);
-        if (down && !claim->cancelled && !in_editor && !blocked && action &&
-            strcmp(claim->region.profile, profile) == 0) {
-            held[action - state.actions] = true;
-        }
-        if (!down) claim->released = true;
-    }
-
-    for (size_t i = 0; i < claim_count;) {
-        if (!live[i]) {
-            claims[i] = claims[--claim_count];
-        } else {
-            ++i;
-        }
-    }
-    memcpy(normal_held, held, sizeof(normal_held));
-    sync_input();
 }
 
 static bool dispatch_prefix(patch_handle_t instance, void **arguments,
@@ -2980,9 +2552,6 @@ static bool dispatch_prefix(patch_handle_t instance, void **arguments,
     patch_handle_t cursor = *(patch_handle_t *)arguments[0];
     if (!cursor) return false;
     const int cursor_id = field_read_int(api.cursor_id, cursor);
-    for (size_t i = 0; i < claim_count; ++i) {
-        if (claims[i].cursor == cursor_id) return true;
-    }
     for (size_t i = 0; i < scroll_claim_count; ++i) {
         if (scroll_claims[i].cursor == cursor_id) return true;
     }
