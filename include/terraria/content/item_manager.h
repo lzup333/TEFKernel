@@ -170,6 +170,11 @@ DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_effect,
 DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect,
                 terraria_item_handle_t *head, terraria_item_handle_t *body,
                 terraria_item_handle_t *legs, terraria_equip_effect_fn effect)
+/* 注册效果和套装提示；内核复制 UTF-8 描述。描述为 NULL 时等同于旧接口。 */
+DEFINE_FUNCTION(bool, terraria_item_manager_set_armor_effect_with_tooltip,
+                terraria_item_handle_t *head, terraria_item_handle_t *body,
+                terraria_item_handle_t *legs, terraria_equip_effect_fn effect,
+                const char *description)
 DEFINE_FUNCTION(bool, terraria_item_manager_set_equip_flag,
                 const char *slot, int index, const char *flag, bool value)
 

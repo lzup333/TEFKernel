@@ -1191,6 +1191,7 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_item_manager_reserve_accessory_slot);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_equip_effect);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_armor_effect);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_armor_effect_with_tooltip);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_equip_flag);
     TPF_KERNEL_SYMBOL(terraria_item_manager_cancel_accessory_texture);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_accessory_texture);

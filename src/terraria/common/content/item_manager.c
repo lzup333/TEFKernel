@@ -816,19 +816,26 @@ static void start_actual_use_postfix(patch_handle_t this, void **args, void *res
 typedef struct equip_effect_entry {
     terraria_item_handle_t *head, *body, *legs;
     terraria_equip_effect_fn effect;
+    char *description;
     struct equip_effect_entry *next;
 } equip_effect_entry;
 
 static equip_effect_entry *g_equip_effects;
 static patch_handle_t m_effective_armor, m_expert_mode, f_expert_only, f_player_dead;
-static bool g_equip_effect_hook, g_armor_effect_hook;
+static patch_handle_t m_armor_local_player, m_armor_get_text, f_worn_armor;
+static bool g_equip_effect_hook, g_armor_effect_hook, g_armor_tooltip_hook;
+
+static void free_equip_effect(equip_effect_entry *e) {
+    free(e->description);
+    free(e);
+}
 
 static void remove_equip_effects(terraria_item_handle_t *item) {
     for (equip_effect_entry **p = &g_equip_effects; *p;) {
         equip_effect_entry *e = *p;
         if (e->head == item || e->body == item || e->legs == item) {
             *p = e->next;
-            free(e);
+            free_equip_effect(e);
         } else {
             p = &e->next;
         }
@@ -836,7 +843,8 @@ static void remove_equip_effects(terraria_item_handle_t *item) {
 }
 
 static bool set_equip_effect(terraria_item_handle_t *head, terraria_item_handle_t *body,
-                             terraria_item_handle_t *legs, terraria_equip_effect_fn effect) {
+                             terraria_item_handle_t *legs, terraria_equip_effect_fn effect,
+                             const char *description) {
     if (!head) return false;
     if (effect) {
         bool found_head = false, found_body = !body, found_legs = !legs;
@@ -856,23 +864,35 @@ static bool set_equip_effect(terraria_item_handle_t *head, terraria_item_handle_
         if (*p) {
             equip_effect_entry *e = *p;
             *p = e->next;
-            free(e);
+            free_equip_effect(e);
         }
         return true;
     }
-    if (*p) {
-        (*p)->effect = effect;
-        return true;
+    char *copy = NULL;
+    if (description) {
+        copy = malloc(strlen(description) + 1);
+        if (!copy) return false;
+        strcpy(copy, description);
     }
-    *p = malloc(sizeof(**p));
-    if (!*p) return false;
-    **p = (equip_effect_entry){head, body, legs, effect, NULL};
+    if (!*p) {
+        *p = calloc(1, sizeof(**p));
+        if (!*p) {
+            free(copy);
+            return false;
+        }
+        (*p)->head = head;
+        (*p)->body = body;
+        (*p)->legs = legs;
+    }
+    (*p)->effect = effect;
+    free((*p)->description);
+    (*p)->description = copy;
     return true;
 }
 
 bool terraria_item_manager_set_equip_effect(terraria_item_handle_t *item,
                                             terraria_equip_effect_fn effect) {
-    return (!effect || g_equip_effect_hook) && set_equip_effect(item, NULL, NULL, effect);
+    return (!effect || g_equip_effect_hook) && set_equip_effect(item, NULL, NULL, effect, NULL);
 }
 
 bool terraria_item_manager_set_armor_effect(terraria_item_handle_t *head,
@@ -880,7 +900,17 @@ bool terraria_item_manager_set_armor_effect(terraria_item_handle_t *head,
                                             terraria_item_handle_t *legs,
                                             terraria_equip_effect_fn effect) {
     return body && legs && (!effect || g_armor_effect_hook) &&
-           set_equip_effect(head, body, legs, effect);
+           set_equip_effect(head, body, legs, effect, NULL);
+}
+
+bool terraria_item_manager_set_armor_effect_with_tooltip(terraria_item_handle_t *head,
+        terraria_item_handle_t *body, terraria_item_handle_t *legs,
+        terraria_equip_effect_fn effect, const char *description) {
+    if (!description)
+        return terraria_item_manager_set_armor_effect(head, body, legs, effect);
+    return g_armor_tooltip_hook && effect && *description && body && legs &&
+        head != body && head != legs && body != legs &&
+        set_equip_effect(head, body, legs, effect, description);
 }
 
 static bool can_apply_equip_effect(patch_handle_t item, int *type) {
@@ -916,6 +946,30 @@ static void equip_effect_postfix(patch_handle_t player, void **args, void *resul
     }
 }
 
+static void query_effective_armor(patch_handle_t player, int types[3], patch_handle_t *head) {
+    if (!player || !equip_player_alive(player)) return;
+    for (int slot = 0; slot < 3; ++slot) {
+        patch_handle_t item = PATCH_NULL;
+        int type = 0;
+        void *argv[] = {&slot};
+        if (patchlib_method_invoke_args(m_effective_armor, player, &item, argv) &&
+            can_apply_equip_effect(item, &type)) {
+            types[slot] = type;
+            if (slot == 0 && head) {
+                *head = item;
+                continue;
+            }
+        }
+        patchlib_free(item);
+    }
+}
+
+static int armor_match_count(const equip_effect_entry *e, const int types[3]) {
+    return (types[0] > 0 && types[0] == e->head->runtime_id) +
+           (types[1] > 0 && types[1] == e->body->runtime_id) +
+           (types[2] > 0 && types[2] == e->legs->runtime_id);
+}
+
 static void armor_effect_postfix(patch_handle_t player, void **args, void *result,
                                 const patch_method_signature_t *sig) {
     (void)args;
@@ -923,23 +977,109 @@ static void armor_effect_postfix(patch_handle_t player, void **args, void *resul
     (void)sig;
     equip_effect_entry *e = g_equip_effects;
     while (e && !e->body) e = e->next;
-    if (!e || !equip_player_alive(player)) return;
-    patch_handle_t items[3] = {PATCH_NULL};
+    if (!e) return;
+    patch_handle_t head = PATCH_NULL;
     int types[3] = {0};
-    for (int slot = 0; slot < 3; ++slot) {
-        void *argv[] = {&slot};
-        if (!patchlib_method_invoke_args(m_effective_armor, player, &items[slot], argv) ||
-            !can_apply_equip_effect(items[slot], &types[slot])) goto cleanup;
-    }
+    query_effective_armor(player, types, &head);
     for (; e; e = e->next) {
-        if (e->body && e->head->runtime_id == types[0] &&
-            e->body->runtime_id == types[1] && e->legs->runtime_id == types[2]) {
-            e->effect(player, items[0]);
+        if (e->body && armor_match_count(e, types) == 3) {
+            e->effect(player, head);
             break;
         }
     }
-cleanup:
-    for (int slot = 0; slot < 3; ++slot) patchlib_free(items[slot]);
+    patchlib_free(head);
+}
+
+static void armor_tooltip_postfix(patch_handle_t self, void **args, void *result,
+                                 const patch_method_signature_t *sig) {
+    (void)self;
+    (void)result;
+    (void)sig;
+    if (!g_equip_effects || !args || !args[0]) return;
+    patch_handle_t item = *(patch_handle_t *)args[0];
+    if (!item) return;
+    int type = 0;
+    patchlib_field_get_value(f_type, item, &type);
+    if (type <= 0) return;
+
+    const equip_effect_entry *best = NULL;
+    int types[3] = {0}, matched = 0;
+    bool worn = false;
+    for (const equip_effect_entry *e = g_equip_effects; e; e = e->next) {
+        if (!e->description || (type != e->head->runtime_id &&
+            type != e->body->runtime_id && type != e->legs->runtime_id)) continue;
+        if (!best) {
+            patchlib_field_get_value(f_worn_armor, item, &worn);
+            if (worn) {
+                patch_handle_t player = PATCH_NULL;
+                patchlib_method_invoke_args(m_armor_local_player, PATCH_NULL, &player, NULL);
+                query_effective_armor(player, types, NULL);
+                patchlib_free(player);
+            }
+        }
+        const int count = armor_match_count(e, types);
+        if (!best || count > matched) {
+            best = e;
+            matched = count;
+        }
+        if (!worn || matched == 3) break;
+    }
+    if (!best) return;
+
+#if defined(__ANDROID__)
+    /* PE 用独立的套装行号/颜色；PC 给每一行单独传颜色。 */
+    if (!args[5] || !args[6] || !args[7] || !args[8] || !args[9] || !args[10]) return;
+    int *lines = *(int **)args[5], *set_line = *(int **)args[9];
+    uint8_t *set_color = *(uint8_t **)args[10];
+    patch_handle_t text = *(patch_handle_t *)args[6];
+    patch_handle_t prefix = *(patch_handle_t *)args[7], bad_prefix = *(patch_handle_t *)args[8];
+    if (!set_line || !set_color || !prefix || !bad_prefix) return;
+#else
+    if (!args[3] || !args[4] || !args[5]) return;
+    int *lines = *(int **)args[3];
+    patch_handle_t text = *(patch_handle_t *)args[4], colors = *(patch_handle_t *)args[5];
+    if (!colors) return;
+#endif
+    /* 原版在返回后仍可能追加价格、配方等行；不要占完缓冲区。 */
+    if (!lines || *lines < 0 || !text || (size_t)*lines + 4 >= patchlib_array_length(text)) return;
+    const size_t line = (size_t)*lines;
+#if defined(__ANDROID__)
+    if (line >= patchlib_array_length(prefix) || line >= patchlib_array_length(bad_prefix)) return;
+#else
+    if (line >= patchlib_array_length(colors)) return;
+#endif
+    patch_handle_t key = patchlib_string_create("LegacyTooltip.48"), label = PATCH_NULL;
+    void *argv[] = {&key};
+    if (key) patchlib_method_invoke_args(m_armor_get_text, PATCH_NULL, &label, argv);
+    char *localized = label ? patchlib_string_cstr(label) : NULL;
+    patchlib_free(label);
+    patchlib_free(key);
+    const char *heading = localized && *localized ? localized : "Set bonus:";
+    const size_t length = strlen(heading) + strlen(best->description) + 10;
+    char *buffer = malloc(length);
+    patch_handle_t tip = PATCH_NULL;
+    if (buffer) {
+        if (worn) snprintf(buffer, length, "%s (%d/3)\n%s", heading, matched, best->description);
+        else snprintf(buffer, length, "%s %s", heading, best->description);
+        tip = patchlib_string_create(buffer);
+    }
+    free(buffer);
+    free(localized);
+    if (!tip) return;
+    uint8_t gray[] = {130, 130, 130, 255}, green[] = {50, 205, 50, 255};
+    uint8_t *color = matched == 3 ? green : gray;
+#if defined(__ANDROID__)
+    bool no = false;
+    if (patchlib_array_set(prefix, line, &no) && patchlib_array_set(bad_prefix, line, &no) &&
+        patchlib_array_set(text, line, &tip)) {
+        *set_line = *lines;
+        memcpy(set_color, color, sizeof(gray));
+        ++*lines;
+    }
+#else
+    if (patchlib_array_set(colors, line, color) && patchlib_array_set(text, line, &tip)) ++*lines;
+#endif
+    patchlib_free(tip);
 }
 
 static void install_equip_effect_hooks(patch_handle_t item_class) {
@@ -959,7 +1099,24 @@ static void install_equip_effect_hooks(patch_handle_t item_class) {
         g_armor_effect_hook = patchlib_is_valid(armor) && patchlib_is_valid(m_effective_armor) &&
             patchlib_install_prepost_hook(armor, NULL, armor_effect_postfix) != PATCH_HOOK_INVALID_ID;
     }
-    TEKLOG_INFO("item effects: accessory=%d armor=%d", g_equip_effect_hook, g_armor_effect_hook);
+    if (g_armor_effect_hook) patch_scope {
+        patch_own(main, patchlib_type_get_type("Terraria", "Main"));
+        patch_own(language, patchlib_type_get_type("Terraria.Localization", "Language"));
+        m_armor_local_player = patchlib_type_get_method_by_param_count(main, "get_LocalPlayer", 0);
+        m_armor_get_text = patchlib_type_get_method_by_param_count(language, "GetTextValue", 1);
+        f_worn_armor = patchlib_type_get_field(item_class, "wornArmor");
+#if defined(__ANDROID__)
+        const int tooltip_params = 12;
+#else
+        const int tooltip_params = 6;
+#endif
+        patch_own(tooltip, patchlib_type_get_method_by_param_count(
+                main, "MouseText_DrawItemTooltip_GetLinesInfo", tooltip_params));
+        g_armor_tooltip_hook = m_armor_local_player && m_armor_get_text && f_worn_armor && tooltip &&
+            patchlib_install_prepost_hook(tooltip, NULL, armor_tooltip_postfix) != PATCH_HOOK_INVALID_ID;
+    }
+    TEKLOG_INFO("item effects: accessory=%d armor=%d armor_tooltip=%d",
+                g_equip_effect_hook, g_armor_effect_hook, g_armor_tooltip_hook);
 }
 
 static void get_item_name_postfix(patch_handle_t this, void **args,
@@ -2169,6 +2326,11 @@ void terraria_item_manager_init() {
 }
 
 void terraria_item_manager_destroy() {
+    while (g_equip_effects) {
+        equip_effect_entry *e = g_equip_effects;
+        g_equip_effects = e->next;
+        free_equip_effect(e);
+    }
     // 注意：只释放 vector，不释放 item 本身（由调用者管理）
     tefstd_vector_destroy(&g_terraria_item_registry);
     g_ids_assigned = false;
