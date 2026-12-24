@@ -20,6 +20,7 @@
  * Created: 2026/7/24
  *******************************************************************************/
 
+#include "internal/terraria/content/npc_extra.h"
 #include "patchlib/field.h"
 #include "internal/terraria/main.h"
 
@@ -302,16 +303,10 @@ static void initialize_almost_everything_postfix(patch_handle_t this, void **arg
     }
     TEKLOG_INFO("Initialized %d custom buffs", buff_initialized);
 
-    int npc_initialized = 0;
-    for (size_t i = 0; i < custom_npc; ++i) {
-        terraria_npc_handle_t** npc_handle =
-                tefstd_vector_at(&g_terraria_npc_registry, i);
-        if (*npc_handle && (*npc_handle)->npc_ops.init_static) {
-            (*npc_handle)->npc_ops.init_static(*npc_handle);
-            npc_initialized++;
-        }
-    }
-    TEKLOG_INFO("Initialized %d custom npcs", npc_initialized);
+    /* ContentSamples.Initialize 前缀通常已跑过一次，这里幂等兜底。 */
+    terraria_npc_manager_init_static_once();
+    npc_extra_install_world_hooks();
+    TEKLOG_INFO("Initialized %zu custom npcs (static once)", custom_npc);
 
     /* 归类"可重铸类别"：必须放在 init_static 之后 ——
      * 加载器是在 init_static 里通过 terraria_item_manager_set_prefix_class()

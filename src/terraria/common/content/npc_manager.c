@@ -8,6 +8,7 @@
 
 #include "internal/terraria/content/npc_manager.h"
 #include "internal/terraria/content/npc_town.h"
+#include "internal/terraria/content/npc_extra.h"
 #include "internal/log.h"
 #include "internal/terraria/content/item_manager.h"
 #include "internal/terraria/entity.h"
@@ -104,6 +105,19 @@ static patch_handle_t f_main_rand = PATCH_NULL;
 static patch_hook_id_t h_lang_get_npc_name = PATCH_HOOK_INVALID_ID;
 #endif
 static bool g_ids_assigned = false;
+static bool g_npc_static_inited = false;
+
+void terraria_npc_manager_init_static_once(void) {
+    if (g_npc_static_inited)
+        return;
+    g_npc_static_inited = true;
+    const size_t count = tefstd_vector_size(&g_terraria_npc_registry);
+    for (size_t i = 0; i < count; ++i) {
+        terraria_npc_handle_t **pp = tefstd_vector_at(&g_terraria_npc_registry, i);
+        if (pp && *pp && (*pp)->npc_ops.init_static)
+            (*pp)->npc_ops.init_static(*pp);
+    }
+}
 
 /* 原版 NPCID.Count（697）。桌面端之后会把 NPCID.Count 抬高用于绘制，
  * 所以内核内部一律用这个缓存值做 base，避免 nid 计算被改掉。 */
@@ -233,6 +247,7 @@ bool terraria_npc_manager_unregister_npc_by_id(const int runtime_id) {
             continue;
         if ((*pp)->runtime_id == runtime_id) {
             npc_town_forget(*pp);
+            npc_extra_forget(*pp);
             const bool removed =
                     tefstd_vector_erase(&g_terraria_npc_registry, i, NULL);
             if (removed)
@@ -253,6 +268,7 @@ bool terraria_npc_manager_unregister_npc(terraria_npc_handle_t *npc_handle) {
         if (!pp || *pp != npc_handle)
             continue;
         npc_town_forget(npc_handle);
+        npc_extra_forget(npc_handle);
         const bool removed =
                 tefstd_vector_erase(&g_terraria_npc_registry, i, NULL);
         if (removed && g_ids_assigned)
@@ -795,6 +811,8 @@ static void resize_npc_set_factory(const int new_size) {
  * 运行时抬高全局生效，与 Linux/Mono 一致。配套的 tefloader
  * FieldReadHook / il2cpp_api 声明一并移除。） */
 
+static void install_npc_loot_hook(void);
+
 void terraria_npc_manager_resize(void) {
     const size_t custom = tefstd_vector_size(&g_terraria_npc_registry);
     if (custom == 0)
@@ -874,6 +892,12 @@ void terraria_npc_manager_resize(void) {
     npc_town_resize_candidates(base, new_size);
     /* 配置了 town.attack 的居民写入攻击 Sets（AI 入口与攻击帧）。 */
     npc_town_sync_attack_sets(new_size);
+    npc_extra_resize(base, new_size);
+#if !defined(__ANDROID__)
+    /* 安装钩子会触发 Mono JIT，必须等 Count 更新后才编译 NPCLoot。 */
+    if (actual == total)
+        install_npc_loot_hook();
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -1041,6 +1065,7 @@ static void set_defaults_postfix(patch_handle_t this, void **args, void *result,
     if (h->npc_ops.set_defaults)
         h->npc_ops.set_defaults(h, this);
     npc_town_apply_defaults(h, this);
+    npc_extra_apply_defaults(h, this);
 
     /* Vanilla UpdateNPC indexes NoMultiplayerSmoothingByAI[aiStyle]. tML
      * bounds-checks that access; use the preceding per-type short circuit
@@ -1259,6 +1284,20 @@ static void npc_loot_postfix(patch_handle_t this, void **args, void *result,
         h->npc_ops.on_death(h, this);
 }
 
+static void install_npc_loot_hook(void) {
+    if (h_npc_loot != PATCH_HOOK_INVALID_ID)
+        return;
+
+    patch_handle_t loot = patchlib_type_get_method_by_param_count(npc_class, "NPCLoot", 0);
+    if (!patchlib_is_valid(loot))
+        return;
+
+    h_npc_loot = patchlib_install_prepost_hook(loot, NULL, npc_loot_postfix);
+    patchlib_free(loot);
+    if (h_npc_loot != PATCH_HOOK_INVALID_ID)
+        TEKLOG_INFO("npc: hooked NPC.NPCLoot (%d)", (int)h_npc_loot);
+}
+
 /* ---- 自定义 AI 的自动联机同步 ----
  *
  * 只要 Mod 给自定义 NPC 注册了 ai 回调，内核就自动负责同步，Mod 不需要
@@ -1397,20 +1436,13 @@ static void npc_ai_detour(void *this) {
         return;
     }
     terraria_npc_handle_t *h = *pp;
-    /* 近战挥击代打（Android 走 typed hook 没有 ai_postfix）。 */
-    town_npc_swing(h, this);
-    if (!h->npc_ops.ai) {
+    /* 先跑原版/自定义 AI，再按推进后的 ai[1] 做中点代打与救援/捕捉维护。 */
+    if (!h->npc_ops.ai || h->ai_after_vanilla)
         g_orig_npc_ai(this);
-        return;
-    }
-
-    if (h->ai_after_vanilla) {
-        g_orig_npc_ai(this);
+    if (h->npc_ops.ai)
         invoke_custom_ai(h, this);
-        return;
-    }
-
-    invoke_custom_ai(h, this);
+    town_npc_swing(h, this);
+    npc_extra_ai_post(h, this);
 }
 #endif
 
@@ -1419,6 +1451,43 @@ static void npc_ai_detour(void *this) {
  * 入口与帧动画都由 NPCID.Sets 驱动（见 npc_town_sync_attack_sets），
  * 命中由内核在挥击中点补一次（矩形简化为身前 32x32，不做视线检查）。
  * TODO: 复刻原版 GetSwingStats 的摆动曲线与 CanHit 视线过滤。 */
+/* 按参数类型名挑选重载（Point/Vector2 重载参数个数相同）。 */
+static patch_handle_t method_with_first_type(patch_handle_t cls,
+                                            const char *name, int count,
+                                            const char *first_type) {
+    if (!patchlib_is_valid(cls))
+        return PATCH_NULL;
+    tefstd_vector_t methods;
+    tefstd_vector_init(&methods, sizeof(patch_handle_t));
+    if (!patchlib_type_get_methods(cls, true, &methods))
+        return PATCH_NULL;
+    patch_handle_t found = PATCH_NULL;
+    for (size_t i = 0; i < methods.size && !found; ++i) {
+        patch_handle_t m = *(patch_handle_t *)tefstd_vector_at(&methods, i);
+        if (!patchlib_is_valid(m) || !patchlib_method_get_name(m) ||
+            strcmp(patchlib_method_get_name(m), name) != 0 ||
+            patchlib_method_get_param_count(m) != count)
+            continue;
+        patch_method_signature_t sig;
+        if (!patchlib_method_get_signature(m, &sig))
+            continue;
+        patch_handle_t t0 = sig.arg_type_handles.size
+                ? *(patch_handle_t *)tefstd_vector_at(&sig.arg_type_handles, 0)
+                : PATCH_NULL;
+        const char *tn = patchlib_is_valid(t0) ? patchlib_type_get_name(t0) : NULL;
+        if (tn && strcmp(tn, first_type) == 0)
+            found = m;
+        patchlib_method_signature_free(&sig);
+    }
+    for (size_t i = 0; i < methods.size; ++i) {
+        patch_handle_t m = *(patch_handle_t *)tefstd_vector_at(&methods, i);
+        if (m != found && patchlib_is_valid(m))
+            patchlib_free(m);
+    }
+    tefstd_vector_destroy(&methods);
+    return found;
+}
+
 static void town_npc_swing(terraria_npc_handle_t *h, patch_handle_t this) {
     if (!h || !patchlib_is_valid(this))
         return;
@@ -1437,7 +1506,9 @@ static void town_npc_swing(terraria_npc_handle_t *h, patch_handle_t this) {
     static patch_handle_t f_swing_height = PATCH_NULL;      /* Entity.height */
     static patch_handle_t f_swing_npcs = PATCH_NULL;        /* Main.npc */
     static patch_handle_t f_swing_net_mode = PATCH_NULL;    /* Main.netMode */
+    static patch_handle_t f_swing_who = PATCH_NULL, f_swing_no_tile = PATCH_NULL;
     static patch_handle_t m_strike = PATCH_NULL;            /* StrikeNPCNoInteraction */
+    static patch_handle_t m_swing_damage = PATCH_NULL, m_can_hit = PATCH_NULL;
     static bool resolved = false;
     if (!resolved) {
         resolved = true;
@@ -1451,6 +1522,13 @@ static void town_npc_swing(terraria_npc_handle_t *h, patch_handle_t this) {
         f_swing_height = patchlib_type_get_field(npc_class, "height");
         m_strike = patchlib_type_get_method_by_param_count(
                 npc_class, "StrikeNPCNoInteraction", 3);
+        m_swing_damage = patchlib_type_get_method_by_param_count(
+                npc_class, "GetAttackDamage_ForTownNPC", 1);
+        f_swing_who = patchlib_type_get_field(npc_class, "whoAmI");
+        f_swing_no_tile = patchlib_type_get_field(npc_class, "noTileCollide");
+        patch_handle_t collision = patchlib_type_get_type("Terraria", "Collision");
+        m_can_hit = method_with_first_type(collision, "CanHit", 6, "Vector2");
+        patchlib_free(collision);
         patch_handle_t main_cls = patchlib_type_get_type("Terraria", "Main");
         if (patchlib_is_valid(main_cls)) {
             f_swing_npcs = patchlib_type_get_field(main_cls, "npc");
@@ -1490,46 +1568,80 @@ static void town_npc_swing(terraria_npc_handle_t *h, patch_handle_t this) {
     if (half < 1 || (int) ai1 != half)
         return;
 
-    /* 攻击矩形：身前 32x32（矩形尺寸简化固定，原版商人同为 32） */
+    /* 原版 32x32 武器的 GetSwingStats + TweakSwingStats 判定矩形。 */
     float pos[2] = {0.0f, 0.0f};
-    int width = 0, height = 0;
+    int width = 0, height = 0, self_who = -1;
     patchlib_field_get_value(f_swing_pos, this, pos);
     patchlib_field_get_value(f_swing_width, this, &width);
     patchlib_field_get_value(f_swing_height, this, &height);
+    if (patchlib_is_valid(f_swing_who))
+        patchlib_field_get_value(f_swing_who, this, &self_who);
     if (width <= 0 || height <= 0)
         return;
     int sprite_dir = 0;
     if (patchlib_is_valid(f_sprite_direction))
         patchlib_field_get_value(f_sprite_direction, this, &sprite_dir);
-    if (sprite_dir == 0)
+    if (sprite_dir != -1)
         sprite_dir = 1;
-    const int reach = 16;
-    const float cx = pos[0] + (float) (width / 2) + (float) (sprite_dir * reach);
-    const float cy = pos[1] + (float) (height / 2);
+
     const int sw = 32, sh = 32;
+    const double swing_max = (double) atk.attack_time * 2.0;
+    const double swing_cur = ai1;
+    const float center_x = pos[0] + (float) width * 0.5f;
+    int rx = 0, ry = 0, rw = sw, rh = sh;
+    if (swing_cur < swing_max * 0.333) {
+        rx = (int) (center_x + (sw * 0.5f - 10.0f) * (float) sprite_dir);
+        ry = (int) (pos[1] + 24.0f);
+        if (sprite_dir == -1) rx -= sw;
+        ry -= sh;
+        if (sprite_dir == -1) rx -= (int) ((double) rw * 1.4 - rw);
+        rw = (int) ((double) rw * 1.4);
+        ry += (int) ((double) rh * 0.5);
+        rh = (int) ((double) rh * 1.1);
+    } else if (swing_cur < swing_max * 0.666) {
+        rx = (int) (center_x + (sw * 0.5f - 10.0f) * (float) sprite_dir);
+        ry = (int) (pos[1] + 10.0f);
+        if (sprite_dir == -1) rx -= sw;
+        ry -= sh;
+    } else {
+        rx = (int) (center_x - (sw * 0.5f - 6.0f) * (float) sprite_dir);
+        ry = (int) (pos[1] + 10.0f);
+        if (sprite_dir == -1) rx -= sw;
+        ry -= sh;
+        if (sprite_dir == 1) rx -= (int) ((double) rw * 1.2);
+        rw *= 2;
+        ry -= (int) ((double) rh * 1.4 - rh);
+        rh = (int) ((double) rh * 1.4);
+    }
+
+    int dmg = atk.damage;
+    if (patchlib_is_valid(m_swing_damage)) {
+        float base_dmg = (float) atk.damage;
+        int scaled = 0;
+        void *dargs[] = {&base_dmg};
+        if (patchlib_method_invoke_args(m_swing_damage, this, &scaled, dargs) && scaled > 0)
+            dmg = scaled;
+    }
 
     patch_handle_t npcs = PATCH_NULL;
     patchlib_field_get_value(f_swing_npcs, PATCH_NULL, &npcs);
     if (!patchlib_is_valid(npcs))
         return;
     const size_t count = patchlib_array_length(npcs);
-    int hits = 0;
     for (size_t i = 0; i < count; ++i) {
         patch_handle_t victim = PATCH_NULL;
-        if (!patchlib_array_at(npcs, i, &victim) ||
-            !patchlib_is_valid(victim))
+        if (!patchlib_array_at(npcs, i, &victim) || !patchlib_is_valid(victim))
             continue;
-        bool active = false, friendly = false, dont_hurt = false;
-        int v_damage = 0;
+        bool active = false, friendly = false, dont_hurt = false, no_tile = false;
+        int v_damage = 0, victim_who = -1;
         patchlib_field_get_value(f_active, victim, &active);
-        if (!active) {
-            patchlib_free(victim);
-            continue;
-        }
+        if (!active) { patchlib_free(victim); continue; }
+        if (patchlib_is_valid(f_swing_who))
+            patchlib_field_get_value(f_swing_who, victim, &victim_who);
         patchlib_field_get_value(f_swing_friendly, victim, &friendly);
         patchlib_field_get_value(f_swing_damage, victim, &v_damage);
         patchlib_field_get_value(f_swing_dont_hurt, victim, &dont_hurt);
-        if (friendly || v_damage <= 0 || dont_hurt) {
+        if (victim_who == self_who || friendly || v_damage <= 0 || dont_hurt) {
             patchlib_free(victim);
             continue;
         }
@@ -1538,19 +1650,25 @@ static void town_npc_swing(terraria_npc_handle_t *h, patch_handle_t this) {
         patchlib_field_get_value(f_swing_pos, victim, v_pos);
         patchlib_field_get_value(f_swing_width, victim, &v_width);
         patchlib_field_get_value(f_swing_height, victim, &v_height);
-        const bool intersect =
-                v_pos[0] < cx + (float) (sw / 2) &&
-                v_pos[0] + (float) v_width > cx - (float) (sw / 2) &&
-                v_pos[1] < cy + (float) (sh / 2) &&
-                v_pos[1] + (float) v_height > cy - (float) (sh / 2);
-        if (intersect) {
-            int dmg = atk.damage;
+        const bool intersect = v_pos[0] < rx + rw && v_pos[0] + v_width > rx &&
+                               v_pos[1] < ry + rh && v_pos[1] + v_height > ry;
+        if (intersect && patchlib_is_valid(f_swing_no_tile))
+            patchlib_field_get_value(f_swing_no_tile, victim, &no_tile);
+        bool los = no_tile;
+        if (intersect && !los && patchlib_is_valid(m_can_hit)) {
+            float p1[2] = {pos[0], pos[1]}, p2[2] = {v_pos[0], v_pos[1]};
+            void *cargs[6] = {p1, &width, &height, p2, &v_width, &v_height};
+            if (!patchlib_method_invoke_args(m_can_hit, PATCH_NULL, &los, cargs))
+                los = true; /* 封送异常时不误吞正常近战命中 */
+        }
+        if (intersect && los) {
             float kb = atk.knockback;
             void *strike_args[3] = {&dmg, &kb, &sprite_dir};
             patchlib_method_invoke_args(m_strike, victim, NULL, strike_args);
-            bool net_update = true;
-            patchlib_field_set_value(f_swing_net_update, victim, &net_update);
-            hits++;
+            if (patchlib_is_valid(f_swing_net_update)) {
+                bool net_update = true;
+                patchlib_field_set_value(f_swing_net_update, victim, &net_update);
+            }
         }
         patchlib_free(victim);
     }
@@ -1582,9 +1700,9 @@ static void ai_postfix(patch_handle_t this, void **args, void *result,
     if (!h)
         return;
     town_npc_swing(h, this);
-    if (!h->npc_ops.ai || !h->ai_after_vanilla)
-        return;
-    invoke_custom_ai(h, this);
+    if (h->npc_ops.ai && h->ai_after_vanilla)
+        invoke_custom_ai(h, this);
+    npc_extra_ai_post(h, this);
 }
 /**
  * 原版 NPC.FindFrame 的城镇 NPC 分支是一张硬编码 switch（case 140..684
@@ -1597,10 +1715,209 @@ static void ai_postfix(patch_handle_t this, void **args, void *result,
  *   · 静止用 0 号帧；移动从 2 号帧起按速度推进，循环到 npcFrameCount - ExtraFramesCount；
  *   · 坐椅子（ai[0]=5）固定 num60-3 坐姿帧；待机小动作（ai[0]=2）0 与
  *     num60-1 交替；近战挥击（ai[0]=15）按 AttackTime 进度取攻击帧；
- *   · 与玩家聊天（ai[0]=3/4 + CanTalk）按原版时间轴播手势帧。
- * 其余状态（20-22 等）原版对通用类型不改帧，保持待机即一致；
- * 聊天时的表情气泡暂不生成（TODO）。
+ *   · 与玩家聊天（ai[0]=3/4）与居民寒暄（ai[0]=16/17）按原版时间轴播帧并冒气泡。
+ * 其余状态（20-22 等）原版对通用类型不改帧，保持待机即一致。
  */
+/* 城镇寒暄表情气泡：WorldUIAnchor 与 EmoteBubble 均为托管类。 */
+static patch_handle_t f_anchor_type = PATCH_NULL, f_anchor_entity = PATCH_NULL;
+static patch_handle_t m_anchor_ctor = PATCH_NULL;
+static patch_handle_t m_new_bubble = PATCH_NULL, m_new_bubble_npc = PATCH_NULL;
+static patch_handle_t f_local_ai = PATCH_NULL;
+static patch_handle_t m_rand_next = PATCH_NULL;
+static bool g_emote_resolved = false;
+
+static void ensure_emote_api(void) {
+    if (g_emote_resolved)
+        return;
+    g_emote_resolved = true;
+    patch_handle_t anchor = patchlib_type_get_type("Terraria.GameContent.UI",
+                                                   "WorldUIAnchor");
+    patch_handle_t emote = patchlib_type_get_type("Terraria.GameContent.UI",
+                                                  "EmoteBubble");
+    if (patchlib_is_valid(anchor)) {
+        f_anchor_type = patchlib_type_get_field(anchor, "type");
+        f_anchor_entity = patchlib_type_get_field(anchor, "entity");
+        m_anchor_ctor = patchlib_type_get_method_by_param_count(anchor, ".ctor", 0);
+        patchlib_free(anchor);
+    }
+    if (patchlib_is_valid(emote)) {
+        m_new_bubble = patchlib_type_get_method_by_param_count(emote, "NewBubble", 3);
+        m_new_bubble_npc = patchlib_type_get_method_by_param_count(
+                emote, "NewBubbleNPC", 3);
+        patchlib_free(emote);
+    }
+    f_local_ai = patchlib_type_get_field(npc_class, "localAI");
+    patch_handle_t main_cls = patchlib_type_get_type("Terraria", "Main");
+    if (patchlib_is_valid(main_cls)) {
+        f_main_rand = patchlib_type_get_field(main_cls, "rand");
+        patchlib_free(main_cls);
+    }
+    if (patchlib_is_valid(f_main_rand)) {
+        patch_handle_t rand_type = patchlib_field_get_type_handle(f_main_rand);
+        if (patchlib_is_valid(rand_type)) {
+            m_rand_next = patchlib_type_get_method_by_param_count(rand_type, "Next", 1);
+            patchlib_free(rand_type);
+        }
+    }
+}
+
+static patch_handle_t make_entity_anchor(patch_handle_t entity) {
+    ensure_emote_api();
+    if (!patchlib_is_valid(m_anchor_ctor) || !patchlib_is_valid(f_anchor_type) ||
+        !patchlib_is_valid(f_anchor_entity))
+        return PATCH_NULL;
+    patch_handle_t obj = PATCH_NULL;
+    if (!patchlib_constructor_invoke(m_anchor_ctor, &obj, NULL) || !obj) {
+        patchlib_free(obj);
+        return PATCH_NULL;
+    }
+    int entity_type = 0; /* WorldUIAnchor.AnchorType.Entity */
+    patchlib_field_set_value(f_anchor_type, obj, &entity_type);
+    patchlib_field_set_value(f_anchor_entity, obj, &entity);
+    return obj;
+}
+
+static void emit_bubble(int emoticon, patch_handle_t entity, int time) {
+    patch_handle_t a = make_entity_anchor(entity);
+    if (a && patchlib_is_valid(m_new_bubble)) {
+        void *args[] = {&emoticon, &a, &time};
+        patchlib_method_invoke_args(m_new_bubble, PATCH_NULL, NULL, args);
+    }
+    patchlib_free(a);
+}
+
+static void emit_npc_bubble(patch_handle_t anchor_entity, int time,
+                            patch_handle_t other_entity) {
+    patch_handle_t a = make_entity_anchor(anchor_entity);
+    patch_handle_t b = other_entity ? make_entity_anchor(other_entity) : PATCH_NULL;
+    if (a && patchlib_is_valid(m_new_bubble_npc)) {
+        void *args[] = {&a, &time, &b};
+        patchlib_method_invoke_args(m_new_bubble_npc, PATCH_NULL, NULL, args);
+    }
+    patchlib_free(a);
+    patchlib_free(b);
+}
+
+static int rand_next(int max_value) {
+    ensure_emote_api();
+    int result = 0;
+    if (max_value <= 0 || !patchlib_is_valid(m_rand_next) ||
+        !patchlib_is_valid(f_main_rand))
+        return 0;
+    patch_handle_t rand_obj = PATCH_NULL;
+    patchlib_field_get_value(f_main_rand, PATCH_NULL, &rand_obj);
+    if (patchlib_is_valid(rand_obj)) {
+        void *args[] = {&max_value};
+        patchlib_method_invoke_args(m_rand_next, rand_obj, &result, args);
+        patchlib_free(rand_obj);
+    }
+    return result;
+}
+
+static float array_float_at(patch_handle_t arr, size_t index) {
+    float value = 0.0f;
+    if (patchlib_is_valid(arr) && index < patchlib_array_length(arr))
+        patchlib_array_at(arr, index, &value);
+    return value;
+}
+
+static patch_handle_t get_main_npc_at(int index) {
+    patch_handle_t npcs = PATCH_NULL, npc = PATCH_NULL;
+    patch_handle_t main_cls = patchlib_type_get_type("Terraria", "Main");
+    patch_handle_t f_npcs = patchlib_is_valid(main_cls)
+            ? patchlib_type_get_field(main_cls, "npc") : PATCH_NULL;
+    if (patchlib_is_valid(f_npcs))
+        patchlib_field_get_value(f_npcs, PATCH_NULL, &npcs);
+    if (patchlib_is_valid(npcs) && index >= 0 &&
+        (size_t) index < patchlib_array_length(npcs))
+        patchlib_array_at(npcs, (size_t) index, &npc);
+    patchlib_free(npcs);
+    patchlib_free(f_npcs);
+    patchlib_free(main_cls);
+    return npc;
+}
+
+static void spawn_chat3_bubbles(patch_handle_t this, float ai2, int num94, int num95) {
+    if (num94 == -1 && num95 == -1)
+        return;
+    patch_handle_t other = get_main_npc_at((int) ai2);
+    if (!patchlib_is_valid(other)) {
+        patchlib_free(other);
+        return;
+    }
+    bool other_talk = false;
+    if (patchlib_is_valid(other) && patchlib_is_valid(m_can_talk))
+        patchlib_method_invoke_args(m_can_talk, other, &other_talk, NULL);
+    if (num94 != -1)
+        emit_npc_bubble(this, num94, other);
+    if (num95 != -1 && other_talk)
+        emit_npc_bubble(other, num95, this);
+    patchlib_free(other);
+}
+
+/* 原版 ai[0]==16 发起者负责在 40/100/160 帧给双方配对心情气泡。 */
+static void spawn_chat16_bubbles(patch_handle_t this, float ai2, double counter) {
+    if (counter != 40.0 && counter != 100.0 && counter != 160.0)
+        return;
+    const int duration = counter == 160.0 ? 75 : 45;
+    ensure_emote_api();
+    patch_handle_t other = get_main_npc_at((int) ai2);
+    patch_handle_t my_lai = PATCH_NULL, other_lai = PATCH_NULL;
+    if (patchlib_is_valid(other)) {
+        patchlib_field_get_value(f_local_ai, this, &my_lai);
+        patchlib_field_get_value(f_local_ai, other, &other_lai);
+    }
+    if (!patchlib_is_valid(my_lai) || !patchlib_is_valid(other_lai)) {
+        patchlib_free(my_lai);
+        patchlib_free(other_lai);
+        patchlib_free(other);
+        return;
+    }
+
+    const int num99 = (int) array_float_at(my_lai, 2);
+    const int num100 = (int) array_float_at(my_lai, 3);
+    int num101 = (int) array_float_at(other_lai, 3);
+    int num102 = (int) array_float_at(other_lai, 2);
+    const int num103 = 3 - num99 - num100;
+    const int num104 = counter == 40.0 ? 1 : (counter == 100.0 ? 2 : 3);
+    const int num105 = 3 - num104;
+    int choice = -1, attempts = 0;
+    while (choice < 0) {
+        attempts++;
+        if (attempts >= 100)
+            break;
+        choice = rand_next(2);
+        if (choice == 0 && num102 >= num100) choice = -1;
+        if (choice == 1 && num101 >= num99) choice = -1;
+        if (choice == -1 && num105 <= num103) choice = 2;
+    }
+    if (choice == 0) {
+        float v = array_float_at(other_lai, 3) + 1.0f;
+        patchlib_array_set(other_lai, 3, &v);
+        num101++;
+    } else if (choice == 1) {
+        float v = array_float_at(other_lai, 2) + 1.0f;
+        patchlib_array_set(other_lai, 2, &v);
+        num102++;
+    }
+    static const int emotes[3] = {38, 37, 36};
+    int e1 = emotes[rand_next(3)], e2 = e1;
+    switch (choice) {
+        case 0: e2 = (e1 == 38) ? 37 : (e1 == 37) ? 36 : 38; break;
+        case 1: e2 = (e1 == 38) ? 36 : (e1 == 37) ? 38 : 37; break;
+        default: break;
+    }
+    if (num105 == 0) {
+        if (num101 >= 2) e1 -= 3;
+        if (num102 >= 2) e2 -= 3;
+    }
+    emit_bubble(e1, this, duration);
+    emit_bubble(e2, other, duration);
+    patchlib_free(my_lai);
+    patchlib_free(other_lai);
+    patchlib_free(other);
+}
+
 static void find_frame_postfix(patch_handle_t this, void **args, void *result,
                                const patch_method_signature_t *sig_info) {
     (void) args;
@@ -1787,39 +2104,106 @@ static void find_frame_postfix(patch_handle_t this, void **args, void *result,
         return;
     }
 
-    /* 与玩家聊天（CanTalk && ai[0]==3/4）：手势帧序列照抄原版时间轴。
-     * 原版在 216/320/70 帧处冒表情气泡，内核暂不生成（仅省略气泡，
-     * 帧选择一致）。帧数不足 6 的贴图跳过，避免取到负帧号。 */
+    int net_mode = 0;
+    if (patchlib_is_valid(f_sync_net_mode))
+        patchlib_field_get_value(f_sync_net_mode, PATCH_NULL, &net_mode);
+
+    /* 与玩家聊天（CanTalk && ai[0]==3/4）：原版完整时间轴与 70/216/320 表情气泡。 */
     bool can_talk = false;
     if (patchlib_is_valid(m_can_talk))
         patchlib_method_invoke_args(m_can_talk, this, &can_talk, NULL);
-    if (can_talk && (ai0 == 3.0f || ai0 == 4.0f) && total >= 6) {
+    if (can_talk && (ai0 == 3.0f || ai0 == 4.0f) && num60 >= 5 && num60 < total) {
         counter += 1.0;
-        int num91 = frame[1] / frame_h;
-        int num62 = num60 - num91;
+        const int num91 = frame[1] / frame_h;
+        const int num62 = num60 - num91;
         if ((uint32_t) (num62 - 1) > 1u && (uint32_t) (num62 - 4) > 1u &&
             num91 != 0) {
             frame[1] = 0;
             counter = 0.0;
         }
         const bool flag5 = (ai0 == 3.0f);
-        int num92 = 0, num93 = 0;
+        int num92 = 0, num93 = 0, num94 = -1, num95 = -1;
         if (counter < 10.0)          num92 = 0;
         else if (counter < 16.0)     num92 = num60 - 5;
         else if (counter < 46.0)     num92 = num60 - 4;
         else if (counter < 60.0)     num92 = num60 - 5;
         else if (counter < 216.0)    num92 = 0;
-        else if (counter < 286.0)    num92 = (fmod(counter, 12.0) < 8.0) ? num60 - 2 : 0;
+        else if (counter == 216.0 && net_mode != 1) num94 = 70;
+        else if (counter < 286.0)    num92 = (fmod(counter, 12.0) < 6.0) ? num60 - 2 : 0;
         else if (counter < 320.0)    num92 = 0;
-        else if (counter < 420.0)    num92 = (fmod(counter, 16.0) < 8.0) ? num60 - 2 : 0;
+        else if (counter != 320.0 || net_mode == 1)
+            num92 = (counter < 420.0) ? (fmod(counter, 16.0) < 8.0 ? num60 - 2 : 0) : 0;
+        else                         num94 = 100;
         if (counter < 70.0)          num93 = 0;
-        else if (counter < 160.0)    num93 = (fmod(counter, 16.0) < 8.0) ? num60 - 2 : 0;
-        else if (counter < 166.0)    num93 = num60 - 5;
-        else if (counter < 186.0)    num93 = num60 - 4;
-        else if (counter < 200.0)    num93 = num60 - 5;
-        else if (counter < 320.0)    num93 = 0;
-        else if (counter < 326.0)    num93 = num60 - 1;
+        else if (counter != 70.0 || net_mode == 1)
+            num93 = counter < 160.0 ? (fmod(counter, 16.0) < 8.0 ? num60 - 2 : 0)
+                  : counter < 166.0 ? num60 - 5
+                  : counter < 186.0 ? num60 - 4
+                  : counter < 200.0 ? num60 - 5
+                  : counter < 320.0 ? 0
+                  : counter < 326.0 ? num60 - 1 : 0;
+        else                         num95 = 90;
+        if (flag5) {
+            float ai2 = 0.0f;
+            if (patchlib_is_valid(f_npc_ai)) {
+                patch_handle_t ai_arr = PATCH_NULL;
+                patchlib_field_get_value(f_npc_ai, this, &ai_arr);
+                ai2 = array_float_at(ai_arr, 2);
+                patchlib_free(ai_arr);
+            }
+            spawn_chat3_bubbles(this, ai2, num94, num95);
+        }
         frame[1] = frame_h * (flag5 ? num92 : num93);
+        if (counter >= 420.0)
+            counter = 0.0;
+        patchlib_field_set_value(f_frame, this, frame);
+        patchlib_field_set_value(f_frame_counter, this, &counter);
+        return;
+    }
+
+    /* 居民间寒暄（ai[0]=16 发起 / 17 应答）：帧序列与配对心情气泡照抄原版。 */
+    if (can_talk && (ai0 == 16.0f || ai0 == 17.0f) && num60 >= 5 && num60 < total) {
+        counter += 1.0;
+        const int num96 = frame[1] / frame_h;
+        const int num62 = num60 - num96;
+        if ((uint32_t) (num62 - 1) > 1u && (uint32_t) (num62 - 4) > 1u && num96 != 0) {
+            frame[1] = 0;
+            counter = 0.0;
+        }
+        int num97 = 0, num98 = -1;
+        if (counter < 10.0)       num97 = 0;
+        else if (counter < 16.0)  num97 = num60 - 5;
+        else if (counter < 22.0)  num97 = num60 - 4;
+        else if (counter < 28.0)  num97 = num60 - 5;
+        else if (counter < 34.0)  num97 = num60 - 4;
+        else if (counter < 40.0)  num97 = num60 - 5;
+        else if (counter == 40.0 && net_mode != 1) num98 = 45;
+        else if (counter < 70.0)  num97 = num60 - 4;
+        else if (counter < 76.0)  num97 = num60 - 5;
+        else if (counter < 82.0)  num97 = num60 - 4;
+        else if (counter < 88.0)  num97 = num60 - 5;
+        else if (counter < 94.0)  num97 = num60 - 4;
+        else if (counter < 100.0) num97 = num60 - 5;
+        else if (counter == 100.0 && net_mode != 1) num98 = 45;
+        else if (counter < 130.0) num97 = num60 - 4;
+        else if (counter < 136.0) num97 = num60 - 5;
+        else if (counter < 142.0) num97 = num60 - 4;
+        else if (counter < 148.0) num97 = num60 - 5;
+        else if (counter < 154.0) num97 = num60 - 4;
+        else if (counter < 160.0) num97 = num60 - 5;
+        else if (counter != 160.0 || net_mode == 1)
+            num97 = counter < 220.0 ? num60 - 4 : (counter < 226.0 ? num60 - 5 : 0);
+        if (ai0 == 16.0f && net_mode != 1 && num98 != -1) {
+            float ai2 = 0.0f;
+            if (patchlib_is_valid(f_npc_ai)) {
+                patch_handle_t ai_arr = PATCH_NULL;
+                patchlib_field_get_value(f_npc_ai, this, &ai_arr);
+                ai2 = array_float_at(ai_arr, 2);
+                patchlib_free(ai_arr);
+            }
+            spawn_chat16_bubbles(this, ai2, counter);
+        }
+        frame[1] = frame_h * num97;
         if (counter >= 420.0)
             counter = 0.0;
         patchlib_field_set_value(f_frame, this, frame);
@@ -2146,6 +2530,8 @@ static bool npc_spawn_conditions_match(const terraria_npc_handle_t *h,
         if (!current) current = TEF_NPC_SPAWN_FOREST;
         if (!(h->spawn_biomes & current)) return false;
     }
+    if (!npc_extra_spawn_allowed(h))
+        return false;
     return !h->npc_ops.can_spawn || h->npc_ops.can_spawn((terraria_npc_handle_t *)h,
                                                           ctx->player);
 }
@@ -2261,6 +2647,7 @@ static bool spawn_an_npc_prefix(patch_handle_t this, void **args,
 
 void terraria_npc_manager_init(void) {
     tefstd_vector_init(&g_terraria_npc_registry, sizeof(terraria_npc_handle_t *));
+    g_npc_static_inited = false;
     npc_town_init();
 
     npc_class = patchlib_type_get_type("Terraria", "NPC");
@@ -2418,13 +2805,9 @@ void terraria_npc_manager_init(void) {
         patchlib_free(trm_cls);
     }
 
-    patch_handle_t loot = patchlib_type_get_method_by_param_count(npc_class,
-                                                                  "NPCLoot", 0);
-    if (patchlib_is_valid(loot)) {
-        h_npc_loot = patchlib_install_prepost_hook(
-                loot, NULL, npc_loot_postfix);
-        TEKLOG_INFO("npc: hooked NPC.NPCLoot (%d)", (int) h_npc_loot);
-    }
+#if defined(__ANDROID__)
+    install_npc_loot_hook();
+#endif
 
     patch_handle_t ai = patchlib_type_get_method_by_param_count(npc_class, "AI", 0);
     if (patchlib_is_valid(ai)) {
@@ -2467,6 +2850,7 @@ void terraria_npc_manager_init(void) {
     }
 #endif
 
+    npc_extra_init();
     TEKLOG_INFO("npc: init done (base=%d, custom=%zu)",
                 g_npc_base,
                 tefstd_vector_size(&g_terraria_npc_registry));
@@ -2513,6 +2897,7 @@ static void ensure_find_frame_hook(void) {
 }
 
 void terraria_npc_manager_destroy(void) {
+    npc_extra_destroy();
     npc_town_destroy();
     if (h_spawn_an_npc != PATCH_HOOK_INVALID_ID) {
         patchlib_uninstall_hook(h_spawn_an_npc);

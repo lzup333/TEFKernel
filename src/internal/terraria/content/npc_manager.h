@@ -28,6 +28,9 @@ void terraria_npc_manager_init_texture2d(void);
 /** 为自定义 NPC 写入 Lang._npcNameCache 本地化名称 */
 void terraria_npc_manager_init_localized_text(void);
 
+/** 自定义 NPC 的 init_static 只执行一次（供 ContentSamples 前缀提前调用） */
+void terraria_npc_manager_init_static_once(void);
+
 
 #ifdef __cplusplus
 }

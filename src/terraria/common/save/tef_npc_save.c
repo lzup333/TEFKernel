@@ -1,5 +1,6 @@
 /* 世界 NPC 记录和住房使用运行时编号，读档时按伴生存档中的身份重映射。 */
 #include "internal/terraria/save/tef_npc_save.h"
+#include "internal/terraria/content/npc_extra.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,7 @@ void tef_npc_save_write_seg(tef_save_wbuf_t *seg) {
         tef_save_wb_end(seg, elem);
     }
     tef_save_wb_end_array(seg, array);
+    npc_extra_write_rescued_seg(seg);
 }
 
 static const char *identity_part(const tef_save_tlv_t *field) {

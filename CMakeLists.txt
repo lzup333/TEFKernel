@@ -140,6 +140,7 @@ set(TERRARIA_SRC
         src/terraria/common/content/projectile_manager.c
         src/terraria/common/content/npc_manager.c
         src/terraria/common/content/npc_town.c
+        src/terraria/common/content/npc_extra.c
         src/terraria/common/content/buff_manager.c
         src/terraria/common/content/tile_manager.c
         src/terraria/common/gui.c

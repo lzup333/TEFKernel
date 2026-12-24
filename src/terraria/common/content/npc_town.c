@@ -1,3 +1,6 @@
+#include "terraria/language_manager.h"
+#include <stdio.h>
+#include <stdlib.h>
 /* 城镇 NPC 的对话、原生商店和入住扩展。 */
 #include "internal/terraria/content/npc_town.h"
 #include "internal/terraria/content/npc_manager.h"
@@ -149,34 +152,6 @@ void npc_town_apply_defaults(terraria_npc_handle_t *npc, patch_handle_t instance
     patchlib_field_set_value(f_town, instance, &yes);
     patchlib_field_set_value(f_friendly, instance, &yes);
     patchlib_field_set_value(f_homeless, instance, &yes);
-}
-
-/* Player.SetTalkNPC 会先登记图鉴聊天记录，再显示台词。自定义 ID 不在原版图鉴表中。 */
-static bool town_bestiary_credit_prefix(patch_handle_t instance, void **args,
-                                        const patch_method_signature_t *sig, void *result) {
-    (void)args;
-    (void)sig;
-    const town_entry_t *entry = town_by_instance(instance);
-    if (!entry || !result)
-        return false;
-
-    const terraria_npc_handle_t *npc = entry->npc;
-    const char *format = "TEF.NPC/%s/%s/%s";
-    const int length = snprintf(NULL, 0, format, npc->parent_modloader_id,
-                                npc->parent_id, npc->internal_name);
-    if (length < 0)
-        return false;
-    char *key = malloc((size_t)length + 1);
-    if (!key)
-        return false;
-    snprintf(key, (size_t)length + 1, format, npc->parent_modloader_id,
-             npc->parent_id, npc->internal_name);
-    patch_handle_t text = patchlib_string_create(key);
-    free(key);
-    if (!text)
-        return false;
-    *(patch_handle_t *)result = text;
-    return true;
 }
 
 #if defined(__ANDROID__)
@@ -352,18 +327,26 @@ static bool chat_prefix(patch_handle_t npc, void **args,
     return true;
 }
 
+static patch_handle_t town_housing_line(town_entry_t *entry, patch_handle_t npc);
+
 /* 自定义城镇 NPC 没有原版性格和心情文本，使用中性价格。 */
 static bool custom_mood_prefix(patch_handle_t helper, void **args,
                                const patch_method_signature_t *sig, void *result) {
     (void)sig;
     (void)result;
-    if (!args || !args[1] || !town_by_instance(*(patch_handle_t *)args[1]))
+    if (!args || !args[1])
+        return false;
+    patch_handle_t npc = *(patch_handle_t *)args[1];
+    town_entry_t *entry = town_by_instance(npc);
+    if (!entry)
         return false;
     float neutral = 1.0f;
-    patch_handle_t empty = patchlib_string_create("");
+    patch_handle_t line = town_housing_line(entry, npc);
+    if (!line)
+        line = patchlib_string_create("");
     patchlib_field_set_value(f_price_adjustment, helper, &neutral);
-    patchlib_field_set_value(f_happiness, helper, &empty);
-    patchlib_free(empty);
+    patchlib_field_set_value(f_happiness, helper, &line);
+    patchlib_free(line);
     return true;
 }
 
@@ -869,6 +852,7 @@ void npc_town_sync_attack_sets(int total) {
     static patch_handle_t f_attack_chance = PATCH_NULL;
     static patch_handle_t f_attack_time = PATCH_NULL;
     static patch_handle_t f_attack_frames = PATCH_NULL;
+    static patch_handle_t f_danger_range = PATCH_NULL;
     static bool resolved = false;
 
     bool has_attack = false;
@@ -892,6 +876,7 @@ void npc_town_sync_attack_sets(int total) {
                 f_attack_chance = keep(patchlib_type_get_field(sets, "AttackAverageChance"));
                 f_attack_time = keep(patchlib_type_get_field(sets, "AttackTime"));
                 f_attack_frames = keep(patchlib_type_get_field(sets, "AttackFrameCount"));
+                f_danger_range = keep(patchlib_type_get_field(sets, "DangerDetectRange"));
             }
             patchlib_free(ids);
         }
@@ -923,6 +908,7 @@ void npc_town_sync_attack_sets(int total) {
         int chance = atk->average_chance;
         int time = atk->attack_time;
         int frames = atk->frame_count;
+        int danger_range = atk->danger_range > 0 ? atk->danger_range : 200;
         if (patchlib_is_valid(arr_type))
             patchlib_array_set(arr_type, (size_t) id, &attack_type);
         if (patchlib_is_valid(arr_chance))
@@ -931,6 +917,12 @@ void npc_town_sync_attack_sets(int total) {
             patchlib_array_set(arr_time, (size_t) id, &time);
         if (patchlib_is_valid(arr_frames))
             patchlib_array_set(arr_frames, (size_t) id, &frames);
+        if (patchlib_is_valid(f_danger_range)) {
+            patch_handle_t arr_range = read_object(f_danger_range, PATCH_NULL);
+            if (arr_range && (size_t) id < patchlib_array_length(arr_range))
+                patchlib_array_set(arr_range, (size_t) id, &danger_range);
+            patchlib_free(arr_range);
+        }
         written++;
     }
     if (patchlib_is_valid(arr_type)) patchlib_free(arr_type);
@@ -941,6 +933,42 @@ void npc_town_sync_attack_sets(int total) {
         TEKLOG_INFO("城镇 NPC：已写入 %d 条攻击 Sets（total=%d）", written, total);
 }
 
+
+static patch_handle_t town_housing_line(town_entry_t *entry, patch_handle_t npc) {
+    if (!read_bool(f_homeless, npc))
+        return PATCH_NULL;
+    const terraria_npc_handle_t *type = entry->npc;
+    const char *format = "npc_no_home_%s_%s.%s";
+    const int length = snprintf(NULL, 0, format, type->parent_modloader_id,
+                                type->parent_id, type->internal_name);
+    if (length < 0)
+        return PATCH_NULL;
+    char *key = malloc((size_t)length + 1);
+    if (!key)
+        return PATCH_NULL;
+    snprintf(key, (size_t)length + 1, format, type->parent_modloader_id,
+             type->parent_id, type->internal_name);
+    patch_handle_t text = PATCH_NULL;
+    patch_handle_t localized = terraria_language_manager_get_localized_text(key);
+    if (localized) {
+        static patch_handle_t cls, getter;
+        if (!cls) {
+            cls = keep(patchlib_type_get_type("Terraria.Localization", "LocalizedText"));
+            getter = method(cls, "get_Value", 0);
+        }
+        if (getter)
+            patchlib_method_invoke_args(getter, localized, &text, NULL);
+    }
+    patchlib_free(localized);
+    char *value = text ? patchlib_string_cstr(text) : NULL;
+    if (!value || !*value || strcmp(value, key) == 0) {
+        patchlib_free(text);
+        text = PATCH_NULL;
+    }
+    free(value);
+    free(key);
+    return text;
+}
 
 static void install_town_hooks(void) {
     patch_handle_t npc = keep(patchlib_type_get_type("Terraria", "NPC"));
@@ -987,7 +1015,6 @@ static void install_town_hooks(void) {
     chat_ready = f_town_heads && f_price_adjustment && f_happiness && nearby_ok &&
         hook(method(npc, "TypeToDefaultHeadIndex", 1), town_head_prefix, NULL) &&
         hook(method(npc, "GetChat", 0), chat_prefix, NULL) &&
-        hook(method(npc, "GetBestiaryCreditId", 0), town_bestiary_credit_prefix, NULL) &&
         hook(method(mood, "ProcessMood", 2), custom_mood_prefix, NULL);
     f_npcs = field(main, "npc");
     f_net_mode = field(main, "netMode");

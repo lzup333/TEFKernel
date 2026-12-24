@@ -1219,6 +1219,8 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_npc_manager_configure_town);
     TPF_KERNEL_SYMBOL(terraria_npc_manager_configure_town_head);
     TPF_KERNEL_SYMBOL(terraria_npc_manager_drop_item);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_configure_extra);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_is_npc_rescued);
 
     // buff_manager
     TPF_KERNEL_SYMBOL(terraria_buff_manager_register_buff);

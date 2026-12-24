@@ -189,6 +189,7 @@ typedef struct terraria_npc_town_attack_t {
     int average_chance;  /* AttackAverageChance：越大越少触发（原版商人 300） */
     int attack_time;     /* AttackTime：单次挥击帧数 */
     int frame_count;     /* AttackFrameCount：贴图攻击帧数，>=4 播攻击帧 */
+    int danger_range;    /* DangerDetectRange：感知敌怪距离，<=0 用原版默认 200 */
 } terraria_npc_town_attack_t;
 
 typedef struct terraria_npc_town_config_t {
@@ -215,6 +216,58 @@ DEFINE_FUNCTION(bool, terraria_npc_manager_configure_town_head,
 /** 在指定位置掉落一个物品（内核内部走 Item.NewItem） */
 DEFINE_FUNCTION(int, terraria_npc_manager_drop_item, int item_id, float x, float y,
                 int count)
+
+/** 自定义 NPC 战利品的图鉴展示规则（不影响游戏内实际掉落）。 */
+typedef struct terraria_npc_drop_info_t {
+    int item_id;
+    int chance_numerator;
+    int chance_denominator;
+    int min_stack;
+    int max_stack;
+} terraria_npc_drop_info_t;
+
+/** 普通 NPC 的捕捉、微光、救援、图鉴、旗帜、智能交互和描边扩展配置。
+ *  未使用的数值字段约定：catch_item/banner_item/rescue_to_npc 用 0 关闭；
+ *  shimmer_to_npc / shimmer_to_item 用 -1 关闭。字符串与数组由调用方持有。 */
+typedef struct terraria_npc_name_pool_t {
+    int culture; /* GameCulture.LegacyId；0 表示通用池。 */
+    const char *const *names;
+    size_t count;
+} terraria_npc_name_pool_t;
+
+typedef struct terraria_npc_extra_config_t {
+    int catch_item;              /* 捕捉后变成的物品 ID；>0 时绑定该物品的释放目标 */
+    int shimmer_to_npc;          /* 微光变形为 NPC type（-1 关闭） */
+    int shimmer_to_item;         /* 微光变形为物品 ID（<=0 关闭） */
+    int rescue_to_npc;           /* 绑定形态被救援对话后变成的 NPC type（>0 启用救援） */
+    bool rescue_once;            /* 每个世界只救援一次（随 TEF 世界伴生存档保存） */
+    int banner_item;             /* 关联的旗帜物品 ID（>0 启用旗帜映射与击杀统计） */
+    int kills_to_banner;         /* 每击杀多少次获得一面可领取旗帜，<=0 默认 50 */
+    bool bestiary_exclude;       /* true 不加入图鉴条目（名称/样本字典仍会补齐） */
+    int bestiary_kind;           /* 0 自动、1 敌怪、2 小动物、3 城镇 */
+    int bestiary_stars;          /* 图鉴星级 1..5，0 自动计算 */
+    bool bestiary_quick_unlock;  /* 击杀一次即显示完整图鉴信息 */
+    bool bestiary_flavor_text;   /* 添加 npc_bestiary_<loader>_<mod>.<name> 简介 */
+    const char *const *bestiary_tags; /* CommonTags.SpawnConditions 下的标签字段名 */
+    size_t bestiary_tag_count;
+    const terraria_npc_drop_info_t *bestiary_drops;
+    size_t bestiary_drop_count;
+    bool interactable;           /* 非城镇 NPC 也参与智能光标可交互候选 */
+    bool outline;                /* 开启 NPC 高亮描边框 */
+    bool outline_always;         /* true 常显；false 仅悬停或智能光标选中时显示 */
+    uint8_t outline_r, outline_g, outline_b, outline_a;
+    const terraria_npc_name_pool_t *town_name_pools;
+    size_t town_name_pool_count;
+    patch_handle_t (*get_shimmer_texture)(terraria_npc_handle_t *npc);
+    patch_handle_t (*get_outline_texture)(terraria_npc_handle_t *npc, int frame);
+} terraria_npc_extra_config_t;
+
+/* 注册后、首次生成/初始化前配置；重复调用会覆盖旧配置并立即同步相关 Sets。 */
+DEFINE_FUNCTION(bool, terraria_npc_manager_configure_extra,
+                terraria_npc_handle_t *npc, const terraria_npc_extra_config_t *config)
+
+/** 查询救援型自定义 NPC 当前世界是否已完成救援。 */
+DEFINE_FUNCTION(bool, terraria_npc_manager_is_npc_rescued, int runtime_id)
 
 #ifdef __cplusplus
 }
