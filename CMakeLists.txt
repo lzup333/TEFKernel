@@ -38,10 +38,18 @@ endif()
 
 project(tefkernel C)
 
+if (NOT ANDROID AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "32-bit desktop targets are no longer supported.")
+endif()
+
 set(TEFKERNEL_INFO_FILE "${CMAKE_CURRENT_SOURCE_DIR}/info.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TEFKERNEL_INFO_FILE}")
 file(READ "${TEFKERNEL_INFO_FILE}" TEFKERNEL_INFO)
 string(JSON TEFKERNEL_VERSION GET "${TEFKERNEL_INFO}" version)
+if (APPLE)
+    message(FATAL_ERROR "TEFKernel does not support Apple targets.")
+endif()
+
 # 时间与构建机的时区无关。可用 SOURCE_DATE_EPOCH 固定构建时间。
 string(TIMESTAMP TEFKERNEL_BUILD_TIME "%y-%m-%d-%H-%M" UTC)
 set_property(SOURCE src/terraria/common/gui.c APPEND PROPERTY COMPILE_DEFINITIONS
@@ -132,29 +140,35 @@ set(INTERNAL_SRC
 )
 
 set(TERRARIA_SRC
+        src/terraria/common/player_events.c
         src/terraria/common/netmanager.c
         src/terraria/common/main.c
         src/terraria/common/asset.c
-        src/terraria/common/content/item_manager.c
-        src/terraria/common/content/content_api.c
-        src/terraria/common/content/projectile_manager.c
-        src/terraria/common/content/npc_manager.c
-        src/terraria/common/content/npc_town.c
-        src/terraria/common/content/npc_extra.c
-        src/terraria/common/content/buff_manager.c
-        src/terraria/common/content/tile_manager.c
+        src/terraria/common/wrapper/item_manager.c
+        src/terraria/common/core/item_manager.c
+        src/terraria/common/core/content_api.c
+        src/terraria/common/wrapper/content_defaults.c
+        src/terraria/common/wrapper/projectile_manager.c
+        src/terraria/common/core/projectile_manager.c
+        src/terraria/common/core/npc_manager.c
+        src/terraria/common/wrapper/npc_manager.c
+        src/terraria/common/wrapper/buff_manager.c
+        src/terraria/common/core/buff_manager.c
+        src/terraria/common/wrapper/tile_manager.c
+        src/terraria/common/core/tile_manager.c
         src/terraria/common/gui.c
-        src/terraria/common/recipe_manager.c
-        src/terraria/common/language_manager.c
+        src/terraria/common/wrapper/recipe_manager.c
+        src/terraria/common/wrapper/language_manager.c
         src/terraria/common/mod_settings.c
-        src/terraria/common/save/tef_save_format.c
-        src/terraria/common/save/tef_save_game_handles.c
-        src/terraria/common/save/tef_player_save.c
-        src/terraria/common/save/tef_world_save.c
-        src/terraria/common/save/tef_npc_save.c
-        src/terraria/common/save/tef_tile_save.c
-        src/terraria/common/content/audio_manager.c
-        src/terraria/common/content/prefix_manager.c
+        src/terraria/common/core/save/tef_save_format.c
+        src/terraria/common/core/save/tef_save_game_handles.c
+        src/terraria/common/core/save/tef_player_save.c
+        src/terraria/common/core/save/tef_world_save.c
+        src/terraria/common/core/save/tef_npc_save.c
+        src/terraria/common/core/save/tef_tile_save.c
+        src/terraria/common/wrapper/audio_manager.c
+        src/terraria/common/wrapper/prefix_manager.c
+        src/terraria/common/core/prefix_manager.c
         src/terraria/common/entity.c
 )
 
@@ -176,15 +190,10 @@ if (ANDROID)
     list(APPEND TERRARIA_SRC
             src/terraria/android/texture2d.c
             src/terraria/android/mod_settings_menu.c
-            src/terraria/android/content/button_manager.c
-            src/terraria/android/content/button_hook_args.c
-            src/terraria/android/content/button_profile_cache.c
-            src/terraria/android/content/button_state.c
-            src/terraria/android/content/button_scroll.c
-            src/terraria/android/content/button_store.c
-            src/terraria/android/content/button_images.c
-            src/terraria/android/content/tile_pe_patch.c
-            src/terraria/android/content/buff_pe_patch.c
+            src/terraria/android/wrapper/button_manager.c
+            src/terraria/android/core/button_manager.c
+            src/terraria/android/core/tile_pe_patch.c
+            src/terraria/android/core/buff_pe_patch.c
     )
 else ()
     find_program(DOTNET_EXECUTABLE dotnet REQUIRED NO_CMAKE_FIND_ROOT_PATH)
@@ -198,6 +207,7 @@ else ()
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${PC_MENU_DLL}" "-DOUTPUT=${PC_MENU_HEADER}"
             -P "${PC_MENU_MANAGED}/embed.cmake"
         DEPENDS "${PC_MENU_MANAGED}/ModSettingsMenu.csproj"
+            "${PC_MENU_MANAGED}/PcTileAnimation.cs"
             "${PC_MENU_MANAGED}/PcModSettingsMenu.cs" "${PC_MENU_MANAGED}/embed.cmake"
         VERBATIM)
     list(APPEND TERRARIA_SRC "${PC_MENU_HEADER}")
@@ -209,7 +219,8 @@ else ()
     list(APPEND TERRARIA_SRC
             src/terraria/desktop/texture2d.c
             src/terraria/desktop/mod_settings_menu.c
-            src/terraria/desktop/content/keybind_manager.c
+            src/terraria/desktop/wrapper/keybind_manager.c
+            src/terraria/desktop/core/keybind_manager.c
     )
 endif ()
 
@@ -265,13 +276,6 @@ if (ANDROID)
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(tefkernel PRIVATE dl m pthread)
 
-elseif (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    target_link_libraries(tefkernel PRIVATE
-            "-framework CoreFoundation"
-            "-framework CoreAudio"
-            "-framework AudioToolbox"
-    )
-
 elseif (WIN32 OR MINGW)
     # Windows：导出所有符号 + 链接系统库
     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
@@ -313,9 +317,6 @@ endif ()
 
 target_compile_definitions(tefkernel PUBLIC IS_TEFKERNEL_BUILD)
 
-if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    target_compile_definitions(tefkernel PRIVATE _DARWIN_C_SOURCE)
-endif ()
 
 # ==================== Android 依赖 ====================
 
@@ -368,13 +369,6 @@ if (CMAKE_BUILD_TYPE STREQUAL "Release")
                 COMMENT "Stripping symbols from tefkernel library using strip command"
                 VERBATIM
         )
-    elseif (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        add_custom_command(TARGET tefkernel POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E echo "Stripping symbols from tefkernel..."
-                COMMAND ${CMAKE_STRIP} -S $<TARGET_FILE:tefkernel>
-                COMMENT "Stripping symbols from tefkernel library using strip command"
-                VERBATIM
-        )
     endif()
 endif()
 
@@ -394,17 +388,6 @@ elseif (MINGW OR WIN32)
         set(ARCH "x86")
     endif()
     set(SYSTEM_NAME "windows")
-elseif (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    if (CMAKE_OSX_ARCHITECTURES MATCHES "x86_64")
-        set(ARCH "x86_64")
-    elseif (CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
-        set(ARCH "arm64")
-    elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
-        set(ARCH "arm64")
-    else()
-        set(ARCH "x86_64")
-    endif()
-    set(SYSTEM_NAME "mac")
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
         set(ARCH "arm64")

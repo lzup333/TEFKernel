@@ -437,8 +437,8 @@ static bool install_native_entries(patch_handle_t draw_title, patch_handle_t dra
         if (!patchlib_method_invoke_args(bind, PATCH_NULL, &bound, bind_args) || !bound) break;
         const int title_id = patchlib_install_managed_transpiler(draw_title, title);
         const int pause_id = patchlib_install_managed_transpiler(draw_pause, pause);
-        if (title_id) TEKLOG_INFO("PC mod settings: native entry installed in Main.DrawMenu");
-        if (pause_id) TEKLOG_INFO("PC mod settings: native entry installed in IngameOptions.Draw");
+        if (title_id) TEKLOG_DEBUG("PC mod settings: native entry installed in Main.DrawMenu");
+        if (pause_id) TEKLOG_DEBUG("PC mod settings: native entry installed in IngameOptions.Draw");
         ok = title_id || pause_id;
     }
     return ok;
@@ -508,5 +508,5 @@ void terraria_mod_settings_menu_install(void) {
         return;
     }
     terraria_language_manager_register_callback(terraria_mod_settings_language);
-    TEKLOG_INFO("PC mod settings: configuration page hooks installed");
+    TEKLOG_DEBUG("PC mod settings: configuration page hooks installed");
 }

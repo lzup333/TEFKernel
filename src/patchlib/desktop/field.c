@@ -27,7 +27,7 @@
 
 bool patchlib_field_is_thread_static(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return false;
     }
 
@@ -38,7 +38,7 @@ bool patchlib_field_is_thread_static(patch_handle_t field) {
 
 bool patchlib_field_is_static(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return false;
     }
 
@@ -49,7 +49,7 @@ bool patchlib_field_is_static(patch_handle_t field) {
 
 bool patchlib_field_is_const(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return false;
     }
 

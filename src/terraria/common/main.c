@@ -20,19 +20,19 @@
  * Created: 2026/7/24
  *******************************************************************************/
 
-#include "internal/terraria/content/npc_extra.h"
+#include "internal/terraria/wrapper/npc_manager.h"
 #include "patchlib/field.h"
 #include "internal/terraria/main.h"
 
 #include "internal/log.h"
 #include "patchlib/method.h"
 
-#include "internal/terraria/content/item_manager.h"
-#include "internal/terraria/content/projectile_manager.h"
-#include "internal/terraria/content/buff_manager.h"
-#include "internal/terraria/content/npc_manager.h"
-#include "internal/terraria/content/prefix_manager.h"
-#include "internal/terraria/content/tile_manager.h"
+#include "internal/terraria/wrapper/item_manager.h"
+#include "internal/terraria/wrapper/projectile_manager.h"
+#include "internal/terraria/wrapper/buff_manager.h"
+#include "internal/terraria/wrapper/npc_manager.h"
+#include "internal/terraria/wrapper/prefix_manager.h"
+#include "internal/terraria/wrapper/tile_manager.h"
 #include "patchlib/property.h"
 #include "patchlib/scope.h"
 
@@ -63,7 +63,7 @@ static bool initialize_prefix(patch_handle_t this, void **args,
     const size_t custom_npc = tefstd_vector_size(&g_terraria_npc_registry);
     const size_t custom_prefix = tefstd_vector_size(&g_terraria_prefix_registry);
 
-    TEKLOG_INFO("Main.Initialize: %d base + %zu custom items, %d base + %zu custom projectiles, %d base + %zu custom buffs, %d base + %zu custom npcs",
+    TEKLOG_DEBUG("Main.Initialize: %d base + %zu custom items, %d base + %zu custom projectiles, %d base + %zu custom buffs, %d base + %zu custom npcs",
                 base_count, custom_count, terraria_projectile_id_get_count(), custom_proj,
                 terraria_buff_id_get_count(), custom_buff,
                 terraria_npc_id_get_count(), custom_npc);
@@ -73,28 +73,28 @@ static bool initialize_prefix(patch_handle_t this, void **args,
         /* 前缀阶段只扩容已存在的数组；Lang 缓存等还没初始化，
          * 创建了也会被游戏初始化覆盖，留到后面的兜底 pass。 */
         terraria_item_manager_resize(false);
-        TEKLOG_INFO("Assigned item IDs and resized arrays");
+        TEKLOG_DEBUG("Assigned item IDs and resized arrays");
     }
 
     if (custom_proj > 0) {
         terraria_projectile_manager_assign_ids(terraria_projectile_id_get_count());
         terraria_projectile_manager_resize();
-        TEKLOG_INFO("Assigned projectile IDs and resized arrays");
+        TEKLOG_DEBUG("Assigned projectile IDs and resized arrays");
     }
 
     if (custom_buff > 0) {
         terraria_buff_manager_assign_ids(terraria_buff_id_get_count());
-        TEKLOG_INFO("Assigned buff IDs (tables resized after Main.Initialize)");
+        TEKLOG_DEBUG("Assigned buff IDs (tables resized after Main.Initialize)");
     }
 
     if (custom_npc > 0) {
         terraria_npc_manager_assign_ids(terraria_npc_id_get_count());
-        TEKLOG_INFO("Assigned NPC IDs");
+        TEKLOG_DEBUG("Assigned NPC IDs");
     }
 
     if (custom_prefix > 0) {
         if (terraria_prefix_manager_assign_ids(terraria_prefix_id_get_count())) {
-            TEKLOG_INFO("Assigned %zu custom prefix IDs (base=%d)",
+            TEKLOG_DEBUG("Assigned %zu custom prefix IDs (base=%d)",
                         custom_prefix, terraria_prefix_id_get_count());
         } else {
             TEKLOG_ERROR("Failed to assign custom prefix IDs (slots full?)");
@@ -109,7 +109,7 @@ static bool initialize_prefix(patch_handle_t this, void **args,
             prefix_initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom prefixes", prefix_initialized);
+    TEKLOG_DEBUG("Initialized %d custom prefixes", prefix_initialized);
 
     int initialized = 0;
     for (size_t i = 0; i < custom_count; ++i) {
@@ -119,7 +119,7 @@ static bool initialize_prefix(patch_handle_t this, void **args,
             initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom items", initialized);
+    TEKLOG_DEBUG("Initialized %d custom items", initialized);
 
     int proj_initialized = 0;
     for (size_t i = 0; i < custom_proj; ++i) {
@@ -130,7 +130,7 @@ static bool initialize_prefix(patch_handle_t this, void **args,
             proj_initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom projectiles", proj_initialized);
+    TEKLOG_DEBUG("Initialized %d custom projectiles", proj_initialized);
 
     const size_t buff_count = tefstd_vector_size(&g_terraria_buff_registry);
     int buff_initialized = 0;
@@ -142,7 +142,7 @@ static bool initialize_prefix(patch_handle_t this, void **args,
             buff_initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom buffs", buff_initialized);
+    TEKLOG_DEBUG("Initialized %d custom buffs", buff_initialized);
 
     int npc_initialized = 0;
     for (size_t i = 0; i < custom_npc; ++i) {
@@ -153,10 +153,19 @@ static bool initialize_prefix(patch_handle_t this, void **args,
             npc_initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom npcs", npc_initialized);
+    TEKLOG_DEBUG("Initialized %d custom npcs", npc_initialized);
 
     return false;
 }
+
+#if !defined(__ANDROID__)
+static bool defer_buff_count_until_textures_loaded = false;
+
+static void load_textures_buff_postfix(patch_handle_t method, void **args, void *result,
+                                       const patch_method_signature_t *sig_info) {
+    terraria_buff_manager_raise_count();
+}
+#endif
 
 // Main.Initialize 结束时做最后一次扩容兜底。
 // Initialize_AlmostEverything 之后仍可能有内容（贴图/配方/内容采样）重建
@@ -173,7 +182,7 @@ static void initialize_postfix(patch_handle_t this, void **args, void *result,
 
     if (custom_count == 0 && custom_proj == 0 && custom_buff == 0 && custom_npc == 0)
         return;
-    TEKLOG_INFO("Main.Initialize completed, final resizing pass...");
+    TEKLOG_DEBUG("Main.Initialize completed, final resizing pass...");
     if (custom_count > 0) {
         terraria_item_manager_resize(true);
         /* 自定义物品的 Lang 缓存必须在这里填上：
@@ -189,14 +198,17 @@ static void initialize_postfix(patch_handle_t this, void **args, void *result,
         terraria_prefix_manager_resize();
     if (custom_buff > 0) {
         terraria_buff_manager_resize();
-        terraria_buff_manager_raise_count();
+#if !defined(__ANDROID__)
+        if (!defer_buff_count_until_textures_loaded)
+            terraria_buff_manager_raise_count();
+#endif
         terraria_buff_manager_install_update_hook();
         /* 语言在 Program.RunGame 阶段就已加载；这里先把 Lang._buffNameCache /
          * _buffDescriptionCache 扩到自定义 id，否则接下来的
          * ContentSamples.Initialize → 自定义物品 Item.SetDefaults /
          * RebuildTooltip 里一旦碰到 buffType>=401 就会越界闪退。 */
         terraria_buff_manager_init_localized_text();
-        TEKLOG_INFO("Custom buff tables resized and BuffID.Count raised");
+        TEKLOG_DEBUG("Custom buff tables resized");
     }
 
     /* 之后的 Lang.InitializeLegacyLocalization 若再跑，需要重新填充。 */
@@ -209,7 +221,7 @@ static void initialize_almost_everything_postfix(patch_handle_t this, void **arg
     terraria_tile_manager_resize();
     terraria_tile_manager_init_textures();
     terraria_tile_manager_init_static();
-    TEKLOG_INFO("Main.Initialize_AlmostEverything completed, resizing arrays...");
+    TEKLOG_DEBUG("Main.Initialize_AlmostEverything completed, resizing arrays...");
 
     const size_t custom_count = tefstd_vector_size(&g_terraria_item_registry);
     const size_t custom_proj = tefstd_vector_size(&g_terraria_projectile_registry);
@@ -220,14 +232,14 @@ static void initialize_almost_everything_postfix(patch_handle_t this, void **arg
     if (custom_count > 0) {
         terraria_item_manager_resize(true);
         terraria_item_manager_init_texture2d();
-        TEKLOG_INFO("Arrays resized and textures initialized");
+        TEKLOG_DEBUG("Arrays resized and textures initialized");
 
         // 填充自定义物品的名称/介绍缓存。此时语言已加载（Program.RunGame
         // 早于 Main.Initialize），early_init 注册的语言回调也已就绪；
         // 若文本尚未载入，Language.GetText 会创建占位对象，后续语言加载时
         // 会原地更新同一个对象，因此这里填充是安全且可自愈的。
         terraria_item_manager_init_localized_text();
-        TEKLOG_INFO("Custom item localized text initialized");
+        TEKLOG_DEBUG("Custom item localized text initialized");
 
     }
 
@@ -235,28 +247,28 @@ static void initialize_almost_everything_postfix(patch_handle_t this, void **arg
         terraria_projectile_manager_resize();
         terraria_projectile_manager_init_texture2d();
         terraria_projectile_manager_init_localized_text();
-        TEKLOG_INFO("Custom projectile arrays resized and textures initialized");
+        TEKLOG_DEBUG("Custom projectile arrays resized and textures initialized");
     }
 
     if (custom_buff > 0) {
         terraria_buff_manager_resize();
         terraria_buff_manager_init_texture2d();
         terraria_buff_manager_init_localized_text();
-        TEKLOG_INFO("Custom buff arrays/textures initialized");
+        TEKLOG_DEBUG("Custom buff arrays/textures initialized");
     }
 
     if (custom_npc > 0) {
         terraria_npc_manager_resize();
         terraria_npc_manager_init_texture2d();
         terraria_npc_manager_init_localized_text();
-        TEKLOG_INFO("Custom NPC arrays resized, textures and names initialized");
+        TEKLOG_DEBUG("Custom NPC arrays resized, textures and names initialized");
     }
 
 
     if (custom_prefix > 0) {
         terraria_prefix_manager_resize();
         terraria_prefix_manager_init_localized_text();
-        TEKLOG_INFO("Applied %zu custom prefix names to Lang.prefix",
+        TEKLOG_DEBUG("Applied %zu custom prefix names to Lang.prefix",
                     custom_prefix);
     }
 
@@ -268,7 +280,7 @@ static void initialize_almost_everything_postfix(patch_handle_t this, void **arg
             prefix_initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom prefixes", prefix_initialized);
+    TEKLOG_DEBUG("Initialized %d custom prefixes", prefix_initialized);
 
     // 初始化静态数据
     int initialized = 0;
@@ -279,7 +291,7 @@ static void initialize_almost_everything_postfix(patch_handle_t this, void **arg
             initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom items", initialized);
+    TEKLOG_DEBUG("Initialized %d custom items", initialized);
 
     int proj_initialized = 0;
     for (size_t i = 0; i < custom_proj; ++i) {
@@ -290,7 +302,7 @@ static void initialize_almost_everything_postfix(patch_handle_t this, void **arg
             proj_initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom projectiles", proj_initialized);
+    TEKLOG_DEBUG("Initialized %d custom projectiles", proj_initialized);
 
     int buff_initialized = 0;
     for (size_t i = 0; i < custom_buff; ++i) {
@@ -301,12 +313,12 @@ static void initialize_almost_everything_postfix(patch_handle_t this, void **arg
             buff_initialized++;
         }
     }
-    TEKLOG_INFO("Initialized %d custom buffs", buff_initialized);
+    TEKLOG_DEBUG("Initialized %d custom buffs", buff_initialized);
 
     /* ContentSamples.Initialize 前缀通常已跑过一次，这里幂等兜底。 */
     terraria_npc_manager_init_static_once();
     npc_extra_install_world_hooks();
-    TEKLOG_INFO("Initialized %zu custom npcs (static once)", custom_npc);
+    TEKLOG_DEBUG("Initialized %zu custom npcs (static once)", custom_npc);
 
     /* 归类"可重铸类别"：必须放在 init_static 之后 ——
      * 加载器是在 init_static 里通过 terraria_item_manager_set_prefix_class()
@@ -353,7 +365,7 @@ static void warn_if_save_path_missing(void) {
         patch_handle_t value = PATCH_NULL;
         patchlib_field_get_value(save_path, PATCH_NULL, &value);
         if (!patchlib_is_valid(value))
-            TEKLOG_WARN("Program.SavePath is NULL before server kernel init; "
+            TEKLOG_DEBUG("Program.SavePath is NULL before server kernel init; "
                         "update tefloader (>= the build with SavePath preset) or the server "
                         "will fail with Terraria.Main TypeInitializationException");
         patchlib_free(save_path);
@@ -411,7 +423,7 @@ void terraria_main_init(const bool is_server) {
             const patch_hook_id_t hook_id = patchlib_install_prepost_hook(
                 initialize_method, initialize_prefix, initialize_postfix);
             if (hook_id != PATCH_HOOK_INVALID_ID)
-                TEKLOG_INFO("Initialize hook installed, ID: %d", hook_id);
+                TEKLOG_DEBUG("Initialize hook installed, ID: %d", hook_id);
             else
                 TEKLOG_ERROR("Failed to install Initialize hook");
         }
@@ -425,10 +437,28 @@ void terraria_main_init(const bool is_server) {
             patch_hook_id_t hook_id = patchlib_install_prepost_hook(
                 load_content_method, NULL, initialize_almost_everything_postfix);
             if (hook_id != PATCH_HOOK_INVALID_ID)
-                TEKLOG_INFO("Initialize_AlmostEverything hook installed, ID: %d", hook_id);
+                TEKLOG_DEBUG("Initialize_AlmostEverything hook installed, ID: %d", hook_id);
             else
                 TEKLOG_ERROR("Failed to install Initialize_AlmostEverything hook");
         }
+
+#if !defined(__ANDROID__)
+        if (!is_server) {
+            // 原版贴图循环使用 BuffID.Count，只能在它结束后加入自定义 ID。
+            patch_own(asset_initializer,
+                      patchlib_type_get_type("Terraria.Initializers", "AssetInitializer"));
+            if (patchlib_is_valid(asset_initializer)) {
+                patch_own(load_textures, patchlib_type_get_method_by_param_count(
+                                             asset_initializer, "LoadTextures", 1));
+                if (patchlib_is_valid(load_textures)) {
+                    defer_buff_count_until_textures_loaded = patchlib_install_prepost_hook(
+                        load_textures, NULL, load_textures_buff_postfix) != PATCH_HOOK_INVALID_ID;
+                    if (!defer_buff_count_until_textures_loaded)
+                        TEKLOG_ERROR("Failed to defer BuffID.Count until vanilla textures are loaded");
+                }
+            }
+        }
+#endif
 
         /* Lang.InitializeLegacyLocalization 可能在内容扩容后被再次调用
          * （手机端 LoadContent_Deferred），会覆盖自定义 id 的名字/说明缓存。 */
@@ -441,7 +471,7 @@ void terraria_main_init(const bool is_server) {
                 patch_hook_id_t hook_id = patchlib_install_prepost_hook(
                         legacy_localization, NULL, legacy_localization_postfix);
                 if (hook_id != PATCH_HOOK_INVALID_ID)
-                    TEKLOG_INFO("Lang.InitializeLegacyLocalization hook installed, ID: %d",
+                    TEKLOG_DEBUG("Lang.InitializeLegacyLocalization hook installed, ID: %d",
                                 hook_id);
                 else
                     TEKLOG_ERROR("Failed to install Lang.InitializeLegacyLocalization hook");

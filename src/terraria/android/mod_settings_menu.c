@@ -7,7 +7,7 @@
 #include <string.h>
 
 #include "internal/log.h"
-#include "terraria/language_manager.h"
+#include "terraria/wrapper/language_manager.h"
 #include "terraria/mod_settings.h"
 #include "patchlib/field.h"
 #include "patchlib/method.h"
@@ -171,7 +171,7 @@ static bool add_entry(patch_handle_t overlay, void **args,
                 break;
             }
             ++count;
-            TEKLOG_INFO("PE mod settings: native menu row %d added (reference verified)", index);
+            TEKLOG_DEBUG("PE mod settings: native menu row %d added (reference verified)", index);
         }
     }
     return false;
@@ -811,6 +811,6 @@ void terraria_mod_settings_menu_install(void) {
         if (patchlib_is_valid(text_type))
             text_value = patchlib_type_get_method_by_param_count(text_type, "get_Value", 0);
         terraria_language_manager_register_callback(terraria_mod_settings_language);
-        TEKLOG_INFO("PE mod settings: menu hooks installed");
+        TEKLOG_DEBUG("PE mod settings: menu hooks installed");
     }
 }

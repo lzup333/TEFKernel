@@ -79,7 +79,7 @@ static void init_g_hooks(void) {
         return;
     }
 
-    TEKLOG_INFO("Initializing hook system for ARM64");
+    TEKLOG_DEBUG("Initializing hook system for ARM64");
 
     tefstd_vector_init(&g_hooks.hook_handles, sizeof(patchlib_hook_handle_t *));
     tefstd_hashmap_init(&g_hooks.hooks, sizeof(patch_hook_id_t), sizeof(patchlib_hook_node_t *));
@@ -87,7 +87,7 @@ static void init_g_hooks(void) {
     g_hooks.next_hook_id = 0;
 
     g_hooks.initialized = true;
-    TEKLOG_INFO("Hook system initialized successfully");
+    TEKLOG_DEBUG("Hook system initialized successfully");
 }
 
 static void init_g_typed_hooks(void) {
@@ -110,7 +110,7 @@ static patchlib_hook_handle_t *find_or_create_hook_handle(void *method) {
         return *handle_ptr;
     }
 
-    TEKLOG_INFO("Creating new hook handle for method: %p", method);
+    TEKLOG_DEBUG("Creating new hook handle for method: %p", method);
 
     patchlib_hook_handle_t *handle = malloc(sizeof(patchlib_hook_handle_t));
     if (!handle) {
@@ -192,7 +192,7 @@ static void free_executable_memory(void *ptr, const size_t size) {
         const long page_size = sysconf(_SC_PAGESIZE);
         const size_t mapped_size = (size + page_size - 1) & ~(page_size - 1);
         munmap(ptr, mapped_size);
-        TEKLOG_INFO("Release executable memory: %p", ptr);
+        TEKLOG_DEBUG("Release executable memory: %p", ptr);
     }
 }
 
@@ -468,17 +468,23 @@ patch_hook_id_t patchlib_install_prepost_hook(patch_handle_t method, prefix_call
 
     TEKLOG_DEBUG("Created hook node ID: %d", node->id);
 
-    if (prefix) {
-        tefstd_vector_push_back(&handle->prefixes, &prefix);
-        TEKLOG_DEBUG("Added prefix callback: %p", prefix);
+    if (prefix && !tefstd_vector_push_back(&handle->prefixes, &prefix)) {
+        free(node);
+        return PATCH_HOOK_INVALID_ID;
     }
-    if (postfix) {
-        tefstd_vector_push_back(&handle->postfixes, &postfix);
-        TEKLOG_DEBUG("Added postfix callback: %p", postfix);
+    if (postfix && !tefstd_vector_push_back(&handle->postfixes, &postfix)) {
+        if (prefix) tefstd_vector_pop_back(&handle->prefixes, NULL);
+        free(node);
+        return PATCH_HOOK_INVALID_ID;
     }
 
-    tefstd_hashmap_put(&g_hooks.hooks, &node->id, &node);
-    TEKLOG_INFO("Hook installed successfully with ID: %d for method: %p %s "
+    if (!tefstd_hashmap_put(&g_hooks.hooks, &node->id, &node)) {
+        if (prefix) tefstd_vector_pop_back(&handle->prefixes, NULL);
+        if (postfix) tefstd_vector_pop_back(&handle->postfixes, NULL);
+        free(node);
+        return PATCH_HOOK_INVALID_ID;
+    }
+    TEKLOG_DEBUG("Hook installed successfully with ID: %d for method: %p %s "
                 "(prefix=%p postfix=%p)", node->id, method,
                 method_name ? method_name : "?", (void *) prefix,
                 (void *) postfix);
@@ -488,16 +494,16 @@ patch_hook_id_t patchlib_install_prepost_hook(patch_handle_t method, prefix_call
 
 bool patchlib_uninstall_hook(patch_hook_id_t hook_id) {
     if (!g_hooks.initialized) {
-        TEKLOG_WARN("Hook system not initialized, cannot uninstall hook: %d", hook_id);
+        TEKLOG_DEBUG("Hook system not initialized, cannot uninstall hook: %d", hook_id);
         return false;
     }
 
     if (hook_id == PATCH_HOOK_INVALID_ID) {
-        TEKLOG_WARN("Attempted to uninstall invalid hook ID");
+        TEKLOG_DEBUG("Attempted to uninstall invalid hook ID");
         return false;
     }
 
-    TEKLOG_INFO("Uninstalling hook ID: %d", hook_id);
+    TEKLOG_DEBUG("Uninstalling hook ID: %d", hook_id);
 
     patchlib_hook_node_t **node_ptr = tefstd_hashmap_get(&g_hooks.hooks, &hook_id);
     if (!node_ptr || !*node_ptr) {
@@ -530,12 +536,12 @@ bool patchlib_uninstall_hook(patch_hook_id_t hook_id) {
          * 留一个空 handle，后续调用直接走 original。 */
         tefstd_hashmap_del(&g_hooks.hooks, &hook_id);
         free(node);
-        TEKLOG_INFO("Hook %d uninstalled during dispatch (handle kept alive)", hook_id);
+        TEKLOG_DEBUG("Hook %d uninstalled during dispatch (handle kept alive)", hook_id);
         return true;
     }
 
     if (prefix_count == 0 && postfix_count == 0 && handle->is_hooked) {
-        TEKLOG_INFO("No more hooks for method %p, cleaning up", handle->method);
+        TEKLOG_DEBUG("No more hooks for method %p, cleaning up", handle->method);
 
         if (handle->stub) {
             int rc = shadowhook_unhook(handle->stub);
@@ -554,7 +560,7 @@ bool patchlib_uninstall_hook(patch_hook_id_t hook_id) {
         handle->is_hooked = false;
         handle->trampoline_func = NULL;
         handle->original = NULL;
-        TEKLOG_INFO("Hook resources cleaned up for method: %p", handle->method);
+        TEKLOG_DEBUG("Hook resources cleaned up for method: %p", handle->method);
     } else {
         TEKLOG_DEBUG("Method %p still has %zu prefixes and %zu postfixes",
                      handle->method, prefix_count, postfix_count);
@@ -566,7 +572,7 @@ bool patchlib_uninstall_hook(patch_hook_id_t hook_id) {
     if (tefstd_vector_size(&handle->prefixes) == 0 &&
         tefstd_vector_size(&handle->postfixes) == 0) {
 
-        TEKLOG_INFO("Handle is empty, cleaning up completely");
+        TEKLOG_DEBUG("Handle is empty, cleaning up completely");
 
         tefstd_hashmap_del(&g_hooks.method_to_handle, &handle->method);
 
@@ -599,11 +605,11 @@ bool patchlib_uninstall_hook(patch_hook_id_t hook_id) {
         tefstd_vector_destroy(&handle->prefixes);
         tefstd_vector_destroy(&handle->postfixes);
         free(handle);
-        TEKLOG_INFO("Handle memory freed");
+        TEKLOG_DEBUG("Handle memory freed");
     }
 
     free(node);
-    TEKLOG_INFO("Hook uninstalled successfully: %d", hook_id);
+    TEKLOG_DEBUG("Hook uninstalled successfully: %d", hook_id);
     return true;
 }
 
@@ -630,7 +636,7 @@ bool patchlib_install_typed_hook(patch_handle_t method, void *detour, void **ori
     }
 
     tefstd_hashmap_put(&g_typed_hooks.method_to_stub, &method, &stub);
-    TEKLOG_INFO("install_typed_hook: installed at %p (stub=%p original=%p)",
+    TEKLOG_DEBUG("install_typed_hook: installed at %p (stub=%p original=%p)",
                 address, stub, *original);
     return true;
 }
@@ -662,6 +668,6 @@ bool patchlib_uninstall_typed_hook(patch_handle_t method) {
     }
 
     tefstd_hashmap_del(&g_typed_hooks.method_to_stub, &method);
-    TEKLOG_INFO("uninstall_typed_hook: uninstalled for method %p", (void *) method);
+    TEKLOG_DEBUG("uninstall_typed_hook: uninstalled for method %p", (void *) method);
     return true;
 }

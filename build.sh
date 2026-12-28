@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 
 # Build the same release artifacts assembled by the CI workflow.
-# On non-Apple hosts, macOS binaries are intentionally omitted from
-# tefkernel.zip because the Apple toolchain is not available.
 
 set -euo pipefail
 
@@ -40,9 +38,6 @@ Environment:
   ANDROID_SDK_ROOT      Alternative Android SDK variable
   JOBS                  Default parallel build job count
 
-Apple policy:
-  macOS x86_64 and arm64 libraries are built only when uname reports Darwin.
-  Other hosts skip Apple binaries and do not require them in tefkernel.zip.
 EOF
 }
 
@@ -108,11 +103,7 @@ if ((CLEAN)); then
     rm -rf "$STAGING" "$DIST"
     rm -rf \
         "$ROOT/build/ci-linux-x86_64-release" \
-        "$ROOT/build/ci-linux-x86-release" \
         "$ROOT/build/windows-x86_64-release" \
-        "$ROOT/build/ci-windows-x86-release" \
-        "$ROOT/build/ci-macos-x86_64-release" \
-        "$ROOT/build/ci-macos-arm64-release" \
         "$ROOT/build/ci-android-arm64-release" \
         "$ROOT/tefloader/net/bin" \
         "$ROOT/tefloader/net/obj" \
@@ -146,21 +137,10 @@ if ((BUILD_KERNEL)); then
     case "$(uname -s)" in
         Linux)
             configure_and_build ci-linux-x86_64-release
-            configure_and_build ci-linux-x86-release
             configure_and_build windows-x86_64-release
-            configure_and_build ci-windows-x86-release
 
             copy_required "$ROOT/build/ci-linux-x86_64-release/libtefkernel.linux.x86_64.so" "$KERNEL_STAGE/"
-            copy_required "$ROOT/build/ci-linux-x86-release/libtefkernel.linux.x86.so" "$KERNEL_STAGE/"
             copy_required "$ROOT/build/windows-x86_64-release/libtefkernel.windows.x86_64.dll" "$KERNEL_STAGE/"
-            copy_required "$ROOT/build/ci-windows-x86-release/libtefkernel.windows.x86.dll" "$KERNEL_STAGE/"
-            info "Non-Apple host detected; skipping macOS x86_64 and arm64 binaries"
-            ;;
-        Darwin)
-            configure_and_build ci-macos-x86_64-release
-            configure_and_build ci-macos-arm64-release
-            copy_required "$ROOT/build/ci-macos-x86_64-release/libtefkernel.mac.x86_64.dylib" "$KERNEL_STAGE/"
-            copy_required "$ROOT/build/ci-macos-arm64-release/libtefkernel.mac.arm64.dylib" "$KERNEL_STAGE/"
             ;;
         *)
             die "unsupported build host: $(uname -s)"
@@ -190,12 +170,12 @@ if ((BUILD_LOADER_NET)); then
     need_command dotnet
     NET_STAGE="$STAGING/tefloader-net"
     rm -rf "$NET_STAGE"
-    mkdir -p "$NET_STAGE/net452" "$NET_STAGE/net472"
+    mkdir -p "$NET_STAGE/net472"
 
     info "Building tefloader .NET targets"
     dotnet build "$ROOT/tefloader/net/tefloader.csproj" -c Release
 
-    for framework in net452 net472; do
+    for framework in net472; do
         output="$ROOT/tefloader/net/bin/Release/$framework"
         copy_required "$output/tefloader.exe" "$NET_STAGE/$framework/"
         copy_required "$output/tefloader.exe.config" "$NET_STAGE/$framework/"
@@ -203,7 +183,7 @@ if ((BUILD_LOADER_NET)); then
     done
 
     # Windows x64 兼容副本用的是 .NET 10（TEFManager 的 windows-x64 流程）。
-    # EnableWindowsTargeting 允许在 Linux/macOS 构建机上 publish。
+    # EnableWindowsTargeting 允许在 Linux 构建机上 publish。
     info "Building tefloader .NET 10 (Windows x64)"
     net10_dir="$NET_STAGE/net10.0-windows"
     mkdir -p "$net10_dir"
@@ -233,7 +213,7 @@ if ((BUILD_LOADER_NET)); then
     info "Packaging tefloader.zip"
     (
         cd "$NET_STAGE"
-        zip -9 -q -r "$DIST/tefloader.zip" net452 net472 net10.0-windows
+        zip -9 -q -r "$DIST/tefloader.zip" net472 net10.0-windows
     )
     [[ -s "$DIST/tefloader.zip" ]] || die "failed to create tefloader.zip"
 fi

@@ -302,7 +302,6 @@ static int load_mods_for_ml(ml_handle_t* ml_handle) {
 
             if (!new_mod->mod_id || !new_mod->mod_path) {
                 free_mod_handle(new_mod);
-                free_mod_manifest(manifest);
                 continue;
             }
 

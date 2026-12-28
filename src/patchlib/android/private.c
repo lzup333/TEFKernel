@@ -47,7 +47,7 @@ void *create_type_array_from_vector(const tefstd_vector_t *type_vector, void *el
                  type_vector, type_vector ? tefstd_vector_size(type_vector) : 0, elementTypeClass);
 
     if (!type_vector || tefstd_vector_size(type_vector) == 0) {
-        TEKLOG_WARN("Invalid or empty type vector");
+        TEKLOG_DEBUG("Invalid or empty type vector");
         return NULL;
     }
 
@@ -81,7 +81,7 @@ void *create_type_array_from_vector(const tefstd_vector_t *type_vector, void *el
             copied_count++;
             TEKLOG_TRACE("Copied type %zu: %p to array position %zu", i, *obj, i);
         } else {
-            TEKLOG_WARN("Type at index %zu is NULL, skipping", i);
+            TEKLOG_DEBUG("Type at index %zu is NULL, skipping", i);
         }
     }
 

@@ -147,7 +147,7 @@ patch_handle_t patchlib_type_find_method(
             matched_count++;
             if (method_matches_args(method, args_count, args_types, args_names)) {
                 result = method;
-                TEKLOG_INFO("Found matching method: %p (matches: %d)", result, matched_count);
+                TEKLOG_DEBUG("Found matching method: %p (matches: %d)", result, matched_count);
                 break;
             }
         }
@@ -156,7 +156,7 @@ patch_handle_t patchlib_type_find_method(
     tefstd_vector_destroy(&methods);
 
     if (result == PATCH_NULL) {
-        TEKLOG_WARN("No matching method found: %s with %d parameters (checked %d/%zu)",
+        TEKLOG_DEBUG("No matching method found: %s with %d parameters (checked %d/%zu)",
                     name, args_count, matched_count, method_count);
     }
 
@@ -210,6 +210,11 @@ patch_handle_t patchlib_type_get_type(const char *ns, const char *name) {
         il2cpp_free((void *)image);
         if (found_class) {
 #if !defined(__ANDROID__)
+            /* 桌面桥为每个程序集分配句柄，提前命中时也要释放剩余句柄。 */
+            for (size_t j = i + 1; j < assemblies_count; ++j) {
+                if (assemblies[j])
+                    il2cpp_free(assemblies[j]);
+            }
             TEF_FREE_NATIVE(assemblies);
 #endif
             TEKLOG_DEBUG("Found type: %s.%s at %p", ns, name, found_class);
@@ -217,7 +222,7 @@ patch_handle_t patchlib_type_get_type(const char *ns, const char *name) {
         }
     }
 
-    TEKLOG_WARN("Type not found: %s.%s", ns, name);
+    TEKLOG_DEBUG("Type not found: %s.%s", ns, name);
 #if !defined(__ANDROID__)
     TEF_FREE_NATIVE(assemblies);
 #endif
@@ -458,7 +463,7 @@ patch_handle_t patchlib_type_get_inner_type(patch_handle_t parent, const char *n
     tefstd_vector_destroy(&inner_types);
 
     if (result == PATCH_NULL) {
-        TEKLOG_WARN("Inner type not found: %s", name);
+        TEKLOG_DEBUG("Inner type not found: %s", name);
     }
 
     return result;
@@ -586,7 +591,7 @@ patch_handle_t patchlib_type_get_method(patch_handle_t type, const char *name) {
 
             if (method_name && strcmp(method_name, name) == 0) {
                 result = *method;
-                TEKLOG_INFO("Found method '%s' at " PATCH_HANDLE_FMT, name, result);
+                TEKLOG_DEBUG("Found method '%s' at " PATCH_HANDLE_FMT, name, result);
                 break;
             }
             il2cpp_free(*method);
@@ -598,7 +603,7 @@ patch_handle_t patchlib_type_get_method(patch_handle_t type, const char *name) {
     tefstd_vector_destroy(&methods);
 
     if (result == PATCH_NULL) {
-        TEKLOG_WARN("Method not found: %s", name);
+        TEKLOG_DEBUG("Method not found: %s", name);
     }
 
     return result;

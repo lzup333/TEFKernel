@@ -522,7 +522,9 @@ static void posix_signal_handler(int signal_code, siginfo_t *info, void *context
 
     CRASH_LOG("========================================");
     CRASH_LOG("CRASH DETECTED - Signal: %s (%d)", signal_name, signal_code);
-    CRASH_LOG("Fault address: %p", info->si_addr);
+    if (info) {
+        CRASH_LOG("Fault address: %p", info->si_addr);
+    }
     CRASH_LOG("PID: %d", getpid());
 
 #if defined(PLATFORM_ANDROID) || defined(PLATFORM_LINUX)

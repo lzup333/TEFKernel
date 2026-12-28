@@ -29,7 +29,7 @@
 
 bool patchlib_field_is_thread_static(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return false;
     }
 
@@ -38,7 +38,7 @@ bool patchlib_field_is_thread_static(patch_handle_t field) {
 
 bool patchlib_field_is_static(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return false;
     }
 
@@ -47,7 +47,7 @@ bool patchlib_field_is_static(patch_handle_t field) {
 
 bool patchlib_field_is_const(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return false;
     }
 
@@ -110,12 +110,12 @@ void * patchlib_field_get_pointer(patch_handle_t field, void *instance) {
     }
 
     if (patchlib_field_is_const(field)) {
-        TEKLOG_WARN("Cannot get pointer to const field");
+        TEKLOG_DEBUG("Cannot get pointer to const field");
         return NULL;
     }
 
     if (patchlib_field_is_thread_static(field)) {
-        TEKLOG_WARN("Thread static fields not supported");
+        TEKLOG_DEBUG("Thread static fields not supported");
         return NULL;
     }
 

@@ -37,7 +37,7 @@ bool patchlib_method_is_static(patch_handle_t method) {
 
 const char *patchlib_method_get_name(patch_handle_t method) {
     if (!patchlib_is_valid(method)) {
-        TEKLOG_WARN("Invalid method handle");
+        TEKLOG_DEBUG("Invalid method handle");
         return NULL;
     }
 
@@ -48,7 +48,7 @@ const char *patchlib_method_get_name(patch_handle_t method) {
 
 int patchlib_method_get_param_count(patch_handle_t method) {
     if (!patchlib_is_valid(method)) {
-        TEKLOG_WARN("Invalid method handle");
+        TEKLOG_DEBUG("Invalid method handle");
         return -1;
     }
 
@@ -59,7 +59,7 @@ int patchlib_method_get_param_count(patch_handle_t method) {
 
 bool patchlib_method_is_instance(patch_handle_t method) {
     if (!patchlib_is_valid(method)) {
-        TEKLOG_WARN("Invalid method handle");
+        TEKLOG_DEBUG("Invalid method handle");
         return false;
     }
 

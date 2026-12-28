@@ -28,7 +28,7 @@ const char* patchlib_property_get_name(patch_handle_t property) {
     TEKLOG_DEBUG("patchlib_property_get_name called: property=%p", property);
 
     if (!patchlib_is_valid(property)) {
-        TEKLOG_WARN("Invalid property handle");
+        TEKLOG_DEBUG("Invalid property handle");
         return NULL;
     }
 
@@ -41,7 +41,7 @@ patch_handle_t patchlib_property_get_get_method(patch_handle_t property) {
     TEKLOG_DEBUG("patchlib_property_get_get_method called: property=%p", property);
 
     if (!patchlib_is_valid(property)) {
-        TEKLOG_WARN("Invalid property handle");
+        TEKLOG_DEBUG("Invalid property handle");
         return PATCH_NULL;
     }
 
@@ -54,7 +54,7 @@ patch_handle_t patchlib_property_get_set_method(patch_handle_t property) {
     TEKLOG_DEBUG("patchlib_property_get_set_method called: property=%p", property);
 
     if (!patchlib_is_valid(property)) {
-        TEKLOG_WARN("Invalid property handle");
+        TEKLOG_DEBUG("Invalid property handle");
         return PATCH_NULL;
     }
 

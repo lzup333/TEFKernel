@@ -23,7 +23,12 @@
 #include "patchlib/struct/string.h"
 #include "../../il2cpp_api.h"
 
+#include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #include "internal/log.h"
 
@@ -35,5 +40,16 @@ char* patchlib_string_cstr(patch_handle_t str) {
         return NULL;
     }
     
-    return il2cpp_string_cstr(str);
+    char *text = il2cpp_string_cstr(str);
+#if defined(_WIN32)
+    if (!text) return NULL;
+    // 托管端通过 AllocHGlobal 分配，调用方则约定使用 free。
+    const size_t size = strlen(text) + 1;
+    char *copy = malloc(size);
+    if (copy) memcpy(copy, text, size);
+    LocalFree((HLOCAL)text);
+    return copy;
+#else
+    return text;
+#endif
 }

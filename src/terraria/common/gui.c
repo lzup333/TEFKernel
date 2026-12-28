@@ -228,7 +228,7 @@ static bool sb_begin(void) {
     static int logged;
     if (!logged) {
         logged = 1;
-        TEKLOG_INFO("gui: begin8=%d fn=%p begin0=%d end=%d",
+        TEKLOG_DEBUG("gui: begin8=%d fn=%p begin0=%d end=%d",
                     m_sb_begin8 != PATCH_NULL,
                     m_sb_begin8 != PATCH_NULL
                             ? patchlib_method_get_pointer(m_sb_begin8)
@@ -252,11 +252,8 @@ static bool sb_begin(void) {
         }
     }
 #endif
-    if (m_sb_begin != PATCH_NULL) {
-        patchlib_method_invoke_args(m_sb_begin, g_sb, NULL, NULL);
-        return true;
-    }
-    return false;
+    return m_sb_begin != PATCH_NULL &&
+           patchlib_method_invoke_args(m_sb_begin, g_sb, NULL, NULL);
 }
 
 static void sb_end(void) {
@@ -584,7 +581,7 @@ void terraria_gui_add_draw(tef_gui_draw_cb cb, void *user) {
         TEKLOG_ERROR("gui: push_back failed");
         return;
     }
-    TEKLOG_INFO("gui: draw callback added (%zu)", tefstd_vector_size(&g_entries));
+    TEKLOG_DEBUG("gui: draw callback added (%zu)", tefstd_vector_size(&g_entries));
 }
 
 void terraria_gui_remove_draw(tef_gui_draw_cb cb) {
@@ -594,7 +591,7 @@ void terraria_gui_remove_draw(tef_gui_draw_cb cb) {
         gui_entry_t *e = (gui_entry_t *) tefstd_vector_at(&g_entries, i);
         if (e && e->cb == cb) {
             tefstd_vector_erase(&g_entries, i, NULL);
-            TEKLOG_INFO("gui: draw callback removed (%zu)", tefstd_vector_size(&g_entries));
+            TEKLOG_DEBUG("gui: draw callback removed (%zu)", tefstd_vector_size(&g_entries));
             return;
         }
     }
@@ -945,7 +942,7 @@ void terraria_gui_init(void) {
             void *types[3] = {t_tex, t_rect, t_col};
             m_draw_tex = patchlib_type_get_method_by_param_types(t_sb, "Draw", 3, types);
             if (!patchlib_is_valid(m_draw_tex)) {
-                TEKLOG_WARN("gui: 未找到 Draw(Texture2D, Rectangle, Color)，退回按参数个数");
+                TEKLOG_DEBUG("gui: 未找到 Draw(Texture2D, Rectangle, Color)，退回按参数个数");
                 m_draw_tex = patchlib_type_get_method_by_param_count(t_sb, "Draw", 3);
             }
         }
@@ -1038,7 +1035,7 @@ void terraria_gui_init(void) {
             terraria_gui_add_draw(draw_menu_version, NULL);
 #endif
         }
-        TEKLOG_INFO("gui: ready (draw hook=%d, tex=%d)", (int) g_draw_hook,
+        TEKLOG_DEBUG("gui: ready (draw hook=%d, tex=%d)", (int) g_draw_hook,
                     m_draw_tex != PATCH_NULL);
     } else {
         TEKLOG_ERROR("gui: Main.Draw not found");

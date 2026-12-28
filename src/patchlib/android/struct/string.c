@@ -77,7 +77,7 @@ char* patchlib_string_cstr(patch_handle_t str) {
     TEKLOG_DEBUG("patchlib_string_cstr called: str=%p", str);
 
     if (!patchlib_is_valid(str)) {
-        TEKLOG_WARN("Invalid string handle");
+        TEKLOG_DEBUG("Invalid string handle");
         return NULL;
     }
 

@@ -297,11 +297,14 @@ public static class Array
             var elementType = array.GetType().GetElementType();
             if (elementType == null)
                 return IntPtr.Zero;
-            var newArray = System.Array.CreateInstance(elementType, lengths);
             lengths[dimension] = newSize;
-            newArray = System.Array.CreateInstance(elementType, lengths);
+            var newArray = System.Array.CreateInstance(elementType, lengths);
 
-            CopyOverlap(array, newArray);
+            // 扩第一维时旧数据仍连续，避免逐元素拆箱和装箱。
+            if (dimension == 0)
+                System.Array.Copy(array, newArray, array.Length);
+            else
+                CopyOverlap(array, newArray);
             if (dvalue != IntPtr.Zero)
             {
                 object? value;
@@ -594,6 +597,14 @@ public static class Array
             if (count > destArray.Length)
                 count = destArray.Length;
 
+            // 纹理上传的 RGBA 数据可整块复制，避免给每个字节装箱。
+            if (destArray is byte[] bytes)
+            {
+                if (count > 0)
+                    Marshal.Copy(src, bytes, 0, count);
+                return true;
+            }
+
             var elementType = destArray.GetType().GetElementType();
 
             // 检查元素类型
@@ -687,6 +698,13 @@ public static class Array
 
             if (count > srcArray.Length)
                 count = srcArray.Length;
+
+            if (srcArray is byte[] bytes)
+            {
+                if (count > 0)
+                    Marshal.Copy(bytes, 0, dest, count);
+                return true;
+            }
 
             var elementType = srcArray.GetType().GetElementType();
 

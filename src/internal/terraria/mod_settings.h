@@ -1,7 +1,7 @@
 #ifndef TEFKERNEL_INTERNAL_MOD_SETTINGS_H
 #define TEFKERNEL_INTERNAL_MOD_SETTINGS_H
 
-#include "terraria/language_manager.h"
+#include "terraria/wrapper/language_manager.h"
 #include "terraria/mod_settings.h"
 
 const terraria_mod_settings_t *terraria_mod_settings_page_at(size_t slot);

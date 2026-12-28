@@ -20,6 +20,7 @@
 //  * Created: 2025/11/23
 //  *******************************************************************************/
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -46,13 +47,16 @@ public static class Logger
         }
     }
 
-   public static void Trace(
+    // 发布版在调用点移除调试日志，避免字符串插值和跨语言封送。
+    [Conditional("DEBUG")]
+    public static void Trace(
         string message,
         [CallerFilePath] string filePath = "",
         [CallerLineNumber] int lineNumber = 0,
         [CallerMemberName] string memberName = "") 
         => Log(message, 0, filePath, lineNumber, memberName);
 
+    [Conditional("DEBUG")]
     public static void Debug(
         string message,
         [CallerFilePath] string filePath = "",

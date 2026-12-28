@@ -13,11 +13,12 @@ TEFKernel is designed with broad compatibility in mind and currently fully suppo
 | Platform       | Supported Architectures                | Loader Implementation      | Runtime Backend |
 |:---------------|:---------------------------------------|:---------------------------|:----------------|
 | **🤖 Android** | ARM64 (arm64-v8a) | Java + ContentProvider     | IL2CPP          |
-| **🪟 Windows** | x86_64, x86                            | C# (.NET Framework / .NET) | Mono / DotNet   |
-| **🐧 Linux**   | x86_64, x86                            | C# (.NET Core / Mono)      | Mono / DotNet   |
-| **🍎 macOS**   | x86_64, ARM64 (Apple Silicon)          | C# (.NET Core / Mono)      | Mono / DotNet   |
+| **🪟 Windows** | x86_64                                 | C# (.NET 10)               | DotNet          |
+| **🐧 Linux**   | x86_64                                 | C# (.NET Core / Mono)      | Mono / DotNet   |
 
-> **💡 Note**: On Windows/Linux/macOS platforms, TEFKernel uses a C# loader (`tefloader`) to launch the game process and injects the kernel library before the game entry point, achieving unified support for different .NET runtimes. 🎯
+> **💡 Note**: On Windows and Linux, TEFKernel uses a C# loader (`tefloader`) to launch the game process and injects the kernel library before the game entry point, achieving unified support for different .NET runtimes. 🎯
+
+Windows uses the x64 compatibility copy created by TEFManager. Import the original Windows Terraria executable to create that copy.
 
 ## ⚙️ Core Technical Principles
 

@@ -49,7 +49,7 @@ patch_handle_t patchlib_array_create(const size_t size, patch_handle_t type) {
 
 bool patchlib_array_empty(patch_handle_t array) {
     if (!patchlib_is_valid(array)) {
-        TEKLOG_WARN("Invalid array handle, considering as empty");
+        TEKLOG_DEBUG("Invalid array handle, considering as empty");
         return true;
     }
 

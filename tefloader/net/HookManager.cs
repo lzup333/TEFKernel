@@ -21,6 +21,7 @@
  *******************************************************************************/
 
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 using HarmonyLib;
 
@@ -93,7 +94,12 @@ public static unsafe class HookManager
             isNewHook = true;
         }
 
-        if (!isNewHook) return AddHookNode(methodToken, prefixHook, postfixHook);
+        // 同一方法可由不同模块分别订阅前置和后置，只补装尚未安装的方向。
+        var installed = HookTab[methodToken];
+        bool addPrefix = prefixHook != IntPtr.Zero && !installed.HasPrefix;
+        bool addPostfix = postfixHook != IntPtr.Zero && !installed.HasPostfix;
+        if (!addPrefix && !addPostfix)
+            return AddHookNode(methodToken, prefixHook, postfixHook);
 
         try
         {
@@ -103,17 +109,23 @@ public static unsafe class HookManager
 
             // ★ 构造函数视为 void 返回类型
 
-            var harmonyPrefix = prefixHook != IntPtr.Zero
+            var harmonyPrefix = addPrefix
                 ? isVoid
                     ? new HarmonyMethod(typeof(HookManager), nameof(UniversalPrefixVoid))
                     : new HarmonyMethod(typeof(HookManager), nameof(UniversalPrefixNonVoid))
                 : null;
 
-            var harmonyPostfix = postfixHook != IntPtr.Zero
+            var harmonyPostfix = addPostfix
                 ? isVoid
                     ? new HarmonyMethod(typeof(HookManager), nameof(UniversalPostfixVoid))
                     : new HarmonyMethod(typeof(HookManager), nameof(UniversalPostfixNonVoid))
                 : null;
+
+            // HarmonyX 的 __args 可能仍是调用前的快照。直接绑定 ref/out，
+            // 否则后置回调会把提示行数、放置数据等原版输出覆盖为旧值。
+            if (harmonyPostfix != null && !isConstructor &&
+                methodBase.GetParameters().Any(p => p.ParameterType.IsByRef))
+                harmonyPostfix = new HarmonyMethod(CreateRefPostfix(methodBase));
 
             // ★ 对于构造函数，使用特殊的 Patch 方式
             if (isConstructor)
@@ -129,17 +141,90 @@ public static unsafe class HookManager
                 Harmony.Patch(methodBase, harmonyPrefix, harmonyPostfix);
             }
 
+            installed.HasPrefix |= addPrefix;
+            installed.HasPostfix |= addPostfix;
+            HookTab[methodToken] = installed;
             Logger.Info(
                 $"Successfully hooked method: {methodBase.DeclaringType?.Name}.{methodBase.Name} (Token: {methodToken})");
         }
         catch (Exception ex)
         {
-            Logger.Error($"Failed to apply Harmony patch for {methodBase.Name}: {ex.Message}");
-            HookTab.Remove(methodToken);
+            Logger.Error($"Failed to apply Harmony patch for {methodBase.Name}: {ex.GetBaseException().Message}");
+            if (isNewHook) HookTab.Remove(methodToken);
             return PATCH_HOOK_INVALID_ID;
         }
 
         return AddHookNode(methodToken, prefixHook, postfixHook);
+    }
+
+    private static readonly ModuleBuilder PostfixModule = CreatePostfixModule();
+
+    private static ModuleBuilder CreatePostfixModule()
+    {
+        var name = new AssemblyName("TEFLoader.Postfix");
+#if NETFRAMEWORK
+        var assembly = AppDomain.CurrentDomain.DefineDynamicAssembly(name, AssemblyBuilderAccess.Run);
+#else
+        var assembly = AssemblyBuilder.DefineDynamicAssembly(name, AssemblyBuilderAccess.Run);
+#endif
+        return assembly.DefineDynamicModule(name.Name!);
+    }
+
+    private static MethodInfo CreateRefPostfix(MethodBase target)
+    {
+        bool isVoid = ((MethodInfo)target).ReturnType == typeof(void);
+        var parameters = target.GetParameters();
+        var types = new List<Type> { typeof(MethodBase), typeof(object) };
+        if (!isVoid) types.Add(typeof(object).MakeByRefType());
+        int start = types.Count;
+        types.AddRange(parameters.Select(p => p.ParameterType));
+        var owner = PostfixModule.DefineType($"Postfix_{Guid.NewGuid():N}", TypeAttributes.Public);
+        var patch = owner.DefineMethod("Invoke", MethodAttributes.Public | MethodAttributes.Static,
+            typeof(void), types.ToArray());
+        patch.DefineParameter(1, ParameterAttributes.None, "__originalMethod");
+        patch.DefineParameter(2, ParameterAttributes.None, "__instance");
+        if (!isVoid) patch.DefineParameter(3, ParameterAttributes.None, "__result");
+
+        var il = patch.GetILGenerator();
+        var args = il.DeclareLocal(typeof(object[]));
+        il.Emit(OpCodes.Ldc_I4, parameters.Length);
+        il.Emit(OpCodes.Newarr, typeof(object));
+        il.Emit(OpCodes.Stloc, args);
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            patch.DefineParameter(start + i + 1, ParameterAttributes.None, $"__{i}");
+            var type = parameters[i].ParameterType;
+            il.Emit(OpCodes.Ldloc, args);
+            il.Emit(OpCodes.Ldc_I4, i);
+            il.Emit(OpCodes.Ldarg, (short)(start + i));
+            if (type.IsByRef)
+            {
+                type = type.GetElementType()!;
+                il.Emit(OpCodes.Ldobj, type);
+            }
+            if (type.IsValueType) il.Emit(OpCodes.Box, type);
+            il.Emit(OpCodes.Stelem_Ref);
+        }
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, args);
+        if (!isVoid) il.Emit(OpCodes.Ldarg_2);
+        var callback = isVoid ? nameof(UniversalPostfixVoid) : nameof(UniversalPostfixNonVoid);
+        il.Emit(OpCodes.Call, typeof(HookManager).GetMethod(callback)!);
+
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            if (!parameters[i].ParameterType.IsByRef) continue;
+            var type = parameters[i].ParameterType.GetElementType()!;
+            il.Emit(OpCodes.Ldarg, (short)(start + i));
+            il.Emit(OpCodes.Ldloc, args);
+            il.Emit(OpCodes.Ldc_I4, i);
+            il.Emit(OpCodes.Ldelem_Ref);
+            il.Emit(OpCodes.Unbox_Any, type);
+            il.Emit(OpCodes.Stobj, type);
+        }
+        il.Emit(OpCodes.Ret);
+        return owner.CreateType()!.GetMethod("Invoke")!;
     }
 
     /// <summary>
@@ -153,6 +238,7 @@ public static unsafe class HookManager
             return false;
         }
 
+        PostfixTargets.Remove(nodeIndex);
         HookNodes[nodeIndex] = HookNode.Empty;
 
         var targetMethodToken = -1;
@@ -446,7 +532,7 @@ public static unsafe class HookManager
     {
         if (args == null) return;
 
-        var parameters = method.GetParameters();
+        var parameters = GetParametersCached(method);
         for (var i = 0; i < parameters.Length && i < args.Length; i++)
         {
             var paramInfo = parameters[i];
@@ -479,6 +565,13 @@ public static unsafe class HookManager
                     }
                 }
 
+            }
+            else if (paramInfo.ParameterType.IsPrimitive || paramInfo.ParameterType.IsEnum)
+            {
+                // Prefix 可修改按值传入的参数，例如命中处理中的伤害和击退。
+                var newValue = Utils.GetNativeValue(argPtr, paramInfo.ParameterType);
+                if (newValue != null)
+                    args[i] = newValue;
             }
             else if (!Utils.IsValueType(paramInfo.ParameterType))
             {
@@ -648,6 +741,12 @@ public static unsafe class HookManager
             if (!HookTab.TryGetValue(methodToken, out var hookHandle))
                 return;
 
+            // 单节点且无匹配实例时，跳过参数装箱后的非托管分配与反射调用。
+            if (__instance != null && hookHandle.NodeIndexes.Count == 1 &&
+                PostfixTargets.TryGetValue(hookHandle.NodeIndexes[0], out var targets) &&
+                !targets.Contains(__instance))
+                return;
+
             var context = PrepareContext(__originalMethod, __instance, __args, ref __result);
 
             if (context.MethodInfo == null)
@@ -693,10 +792,32 @@ public static unsafe class HookManager
 
     // 回调委托定义
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
     private delegate bool PrefixCallback(IntPtr instance, IntPtr args, IntPtr sigInfo, IntPtr result);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void PostfixCallback(IntPtr instance, IntPtr args, IntPtr result, IntPtr sigInfo);
+
+    // 高频实例方法可按钩子节点选择接收对象，不影响其他 Mod 的全局监听。
+    private static readonly Dictionary<short, HashSet<object>> PostfixTargets = new();
+
+    public static void SetPostfixTarget(short id, object instance, bool enabled)
+    {
+        if (!PostfixTargets.TryGetValue(id, out var targets))
+        {
+            if (!enabled) return;
+            targets = new HashSet<object>(new IdentityComparer());
+            PostfixTargets.Add(id, targets);
+        }
+        if (enabled) targets.Add(instance);
+        else targets.Remove(instance);
+    }
+
+    private sealed class IdentityComparer : IEqualityComparer<object>
+    {
+        public new bool Equals(object? a, object? b) => ReferenceEquals(a, b);
+        public int GetHashCode(object obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+    }
 
     private struct HookNode
     {
@@ -735,6 +856,8 @@ public static unsafe class HookManager
 
     private struct HookHandle
     {
+        public bool HasPrefix;
+        public bool HasPostfix;
         public MethodBase Method;
         public IntPtr MethodSignature;
         public List<short> NodeIndexes;

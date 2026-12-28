@@ -30,6 +30,7 @@
 
 #define TEF_API_IMPL 1
 
+#include "terraria/wrapper/npc_manager.h"
 #include "tef_api.h"
 #include "patchlib/field.h"
 #include "patchlib/method.h"
@@ -49,22 +50,26 @@
 #include "tefpackage/tefpkg.h"
 #include "tefplugin/tpf_core.h"
 #include "terraria/main.h"
+#include "terraria/player_events.h"
 #include "terraria/asset.h"
 #include "terraria/texture2d.h"
 #include "terraria/netmanager.h"
-#include "terraria/content/item_manager.h"
-#include "terraria/content/content_api.h"
-#include "terraria/recipe_manager.h"
-#include "terraria/language_manager.h"
-#include "terraria/content/buff_manager.h"
-#include "terraria/content/tile_manager.h"
-#include "terraria/content/npc_manager.h"
-#include "terraria/content/projectile_manager.h"
-#include "terraria/content/audio_manager.h"
+#include "terraria/wrapper/item_manager.h"
+#include "terraria/core/content_api.h"
+#include "terraria/wrapper/content_defaults.h"
+#include "terraria/wrapper/recipe_manager.h"
+#include "terraria/wrapper/language_manager.h"
+#include "terraria/wrapper/buff_manager.h"
+#include "terraria/wrapper/tile_manager.h"
+#include "terraria/wrapper/npc_manager.h"
+#include "terraria/wrapper/projectile_manager.h"
+#include "terraria/wrapper/prefix_manager.h"
+#include "terraria/wrapper/audio_manager.h"
+#include "terraria/mod_settings.h"
 #include "terraria/gui.h"
 
 #if defined(__ANDROID__)
-#include "terraria/content/button_manager.h"
+#include "terraria/wrapper/button_manager.h"
 #else
-#include "terraria/content/keybind_manager.h"
+#include "terraria/wrapper/keybind_manager.h"
 #endif

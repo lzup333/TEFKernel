@@ -109,6 +109,7 @@ DEFINE_IL2CPP_API(int, il2cpp_init, const char* domain_name)
  * @return 数组对象(原始类型: Il2CppArray*)
  */
 DEFINE_IL2CPP_API(void*, il2cpp_array_new_specific, void* array_type_info, uintptr_t length)
+DEFINE_IL2CPP_API(void*, il2cpp_array_new_full, void* array_type_info, uintptr_t* lengths, uintptr_t* lower_bounds)
 #endif
 
 #if defined(__ANDROID__)

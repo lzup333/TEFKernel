@@ -51,7 +51,7 @@ bool patchlib_string_empty(patch_handle_t str) {
     TEKLOG_DEBUG("patchlib_string_empty called: str=%p", str);
 
     if (!patchlib_is_valid(str)) {
-        TEKLOG_WARN("Invalid string handle, treating as empty");
+        TEKLOG_DEBUG("Invalid string handle, treating as empty");
         return true;
     }
 

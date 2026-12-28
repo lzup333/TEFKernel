@@ -29,7 +29,7 @@
 
 const char *patchlib_field_get_name(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return NULL;
     }
 
@@ -44,7 +44,7 @@ bool patchlib_field_is_instance(patch_handle_t field) {
 
 patch_type_t patchlib_field_get_type(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return PATCH_VOID;
     }
 
@@ -180,7 +180,7 @@ patch_type_t patchlib_field_get_type(patch_handle_t field) {
 
 patch_handle_t patchlib_field_get_type_handle(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return PATCH_NULL;
     }
     patch_handle_t type = il2cpp_field_get_type(field);
@@ -194,7 +194,7 @@ patch_handle_t patchlib_field_get_type_handle(patch_handle_t field) {
 
 size_t patchlib_field_get_size(patch_handle_t field) {
     if (!patchlib_is_valid(field)) {
-        TEKLOG_WARN("Invalid field handle");
+        TEKLOG_DEBUG("Invalid field handle");
         return 0;
     }
 

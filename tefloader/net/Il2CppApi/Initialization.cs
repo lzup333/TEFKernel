@@ -422,6 +422,7 @@ public static unsafe class Initialization
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr DelegateIl2CppArrayResize(IntPtr arrayPtr, int newSize, IntPtr dvalue);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate IntPtr DelegateIl2CppArrayResizeDimension(
             IntPtr arrayPtr, int dimension, int newSize, IntPtr dvalue);
 

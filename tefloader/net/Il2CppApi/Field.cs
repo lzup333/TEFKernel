@@ -295,7 +295,7 @@ public static class Field
                 var actual = field.GetValue(null);
                 if (!Equals(actual, value))
                 {
-                    Logger.Error($"Content count write failed: {field.DeclaringType?.FullName}, wanted {value}, read {actual}");
+                    Logger.Error($"Content field write failed: {field.DeclaringType?.FullName}.{field.Name}");
                     return false;
                 }
             }

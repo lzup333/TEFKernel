@@ -24,6 +24,8 @@
 #include <stdlib.h>
 
 #include "internal/terraria/netmanager.h"
+#include "internal/terraria/wrapper/tile_manager.h"
+#include "terraria/wrapper/item_manager.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -49,7 +51,6 @@ char terraria_netmanager_error_details[256][1024];
 static patch_handle_t network_text_from_literal = PATCH_NULL;
 #if !defined(__ANDROID__)
 static patch_handle_t read_buffer = PATCH_NULL;
-static patch_handle_t read_buffer_max = PATCH_NULL;
 #endif
 static patch_handle_t who_am_i = PATCH_NULL;
 
@@ -95,7 +96,7 @@ static void ensure_synced_chest_exists(int chest_index, int max_items) {
         patchlib_constructor_invoke(chest_ctor, &chest, ctor_args);
         if (patchlib_is_valid(chest) &&
             patchlib_array_set(chests, (size_t) chest_index, &chest)) {
-            TEKLOG_WARN("net: created missing chest %d before msg 155 (size=%d)",
+            TEKLOG_DEBUG("net: created missing chest %d before msg 155 (size=%d)",
                         chest_index, count);
         } else {
             TEKLOG_ERROR("net: failed to create missing chest %d for msg 155",
@@ -156,6 +157,33 @@ static int mod_multiplayer_version(const mod_handle_t *mod) {
     return info ? info->version_code : 0;
 }
 
+enum { CONTENT_PROTOCOL = 2 };
+
+// 原版掉落物只传 type。用 FNV-1a 核对排序后的实际映射，不能只看 Mod 版本。
+static uint64_t item_mapping_checksum(void) {
+    const tefstd_vector_t *registry = terraria_item_manager_get_items();
+    terraria_item_handle_t *const *items = registry->data;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    const uint64_t prime = UINT64_C(1099511628211);
+    const size_t count = tefstd_vector_size(registry);
+    for (size_t i = 0; i < count; ++i) {
+        const terraria_item_handle_t *item = items[i];
+        const uint32_t id = (uint32_t)item->runtime_id;
+        for (int shift = 0; shift < 32; shift += 8)
+            hash = (hash ^ (uint8_t)(id >> shift)) * prime;
+
+        const char *parts[] = {item->parent_modloader_id, item->parent_id, item->internal_name};
+        for (size_t j = 0; j < 3; ++j) {
+            // 包含字符串结尾，避免名称各段的边界混淆。
+            const unsigned char *p = (const unsigned char *)parts[j];
+            do {
+                hash = (hash ^ *p) * prime;
+            } while (*p++);
+        }
+    }
+    return hash;
+}
+
 static bool terraria_netmanager_get_all_versions(uint8_t **out_data, uint32_t *out_size) {
     if (!out_data || !out_size) return false;
 
@@ -167,7 +195,10 @@ static bool terraria_netmanager_get_all_versions(uint8_t **out_data, uint32_t *o
     size_t offset = 0;
 
     // 写入版本号标识 (用于快速检查)
-    buffer[offset++] = 0x01; // 协议版本
+    buffer[offset++] = CONTENT_PROTOCOL;
+    const uint64_t mapping = item_mapping_checksum();
+    for (int shift = 56; shift >= 0; shift -= 8)
+        buffer[offset++] = (uint8_t)(mapping >> shift);
 
     // ===== 写入Module列表 =====
     const size_t module_count = tefkernel_get_module_count();
@@ -296,7 +327,7 @@ static bool terraria_netmanager_get_all_versions(uint8_t **out_data, uint32_t *o
     *out_data = compressed;
     *out_size = compressed_size + 4; // 包含原始大小头
 
-    TEKLOG_INFO("Serialized data: %zu bytes, compressed to: %d bytes", offset, compressed_size);
+    TEKLOG_DEBUG("Serialized data: %zu bytes, compressed to: %d bytes", offset, compressed_size);
     return true;
 }
 
@@ -316,7 +347,7 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
     }
 
     // 解压
-    const uint32_t original_size = (remote_data[0] << 24) | (remote_data[1] << 16) |
+    const uint32_t original_size = ((uint32_t)remote_data[0] << 24) | (remote_data[1] << 16) |
                                    (remote_data[2] << 8) | remote_data[3];
 
     if (original_size > 1024 * 1024) {
@@ -340,7 +371,13 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
         free(decompressed);
         snprintf(error_msg, error_msg_size, "LZ4 failed: ret=%d orig_size=%u remote_size=%u (payload=%u)",
                  decompressed_size, original_size, remote_size, remote_size - 4);
-        TEKLOG_WARN("compare_versions: %s", error_msg);
+        TEKLOG_DEBUG("compare_versions: %s", error_msg);
+        return false;
+    }
+
+    if (decompressed_size == 0) {
+        free(decompressed);
+        snprintf(error_msg, error_msg_size, "Empty version data");
         return false;
     }
 
@@ -376,8 +413,22 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
 
     // 检查协议版本
     const uint8_t proto_version = decompressed[offset++];
-    if (proto_version != 0x01) {
-        snprintf(error_msg, error_msg_size, "Protocol version mismatch: local=1, remote=%d", proto_version);
+    if (proto_version != CONTENT_PROTOCOL) {
+        snprintf(error_msg, error_msg_size, "Protocol version mismatch: local=%d, remote=%d",
+                 CONTENT_PROTOCOL, proto_version);
+        free(decompressed);
+        return false;
+    }
+    if ((uint32_t)decompressed_size != original_size || offset + 8 + 2 > original_size) {
+        snprintf(error_msg, error_msg_size, "Incomplete item mapping or module count");
+        free(decompressed);
+        return false;
+    }
+    uint64_t remote_mapping = 0;
+    for (int i = 0; i < 8; ++i)
+        remote_mapping = (remote_mapping << 8) | decompressed[offset++];
+    if (remote_mapping != item_mapping_checksum()) {
+        snprintf(error_msg, error_msg_size, "Item ID mapping mismatch: check Mod registration on both devices");
         free(decompressed);
         return false;
     }
@@ -391,13 +442,7 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
 
     local_modules = calloc(512, sizeof(version_entry_t));
     remote_modules = calloc(512, sizeof(version_entry_t));
-    if (!local_modules || !remote_modules) {
-        free(local_modules);
-        free(remote_modules);
-        free(decompressed);
-        snprintf(error_msg, error_msg_size, "Memory allocation failed");
-        return false;
-    }
+    if (!local_modules || !remote_modules) goto allocation_failed;
     size_t local_modules_found = 0, remote_modules_found = 0;
 
     for (size_t i = 0; i < local_module_count && local_modules_found < 512; i++) {
@@ -420,7 +465,7 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
         memcpy(id, decompressed + offset, id_len);
         id[id_len] = '\0';
         offset += id_len;
-        const int version = (decompressed[offset] << 24) | (decompressed[offset + 1] << 16) |
+        const int version = ((uint32_t)decompressed[offset] << 24) | (decompressed[offset + 1] << 16) |
                             (decompressed[offset + 2] << 8) | decompressed[offset + 3];
         offset += 4;
         strncpy(remote_modules[remote_modules_found].id, id, 127);
@@ -486,6 +531,7 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
 
         local_mls = calloc(128, sizeof(version_entry_t));
         remote_mls = calloc(128, sizeof(version_entry_t));
+        if (!local_mls || !remote_mls) goto allocation_failed;
         size_t local_ml_found = 0, remote_ml_found = 0;
 
         for (size_t i = 0; i < local_ml_count && local_ml_found < 128; i++) {
@@ -509,7 +555,7 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
             memcpy(id, decompressed + offset, id_len);
             id[id_len] = '\0';
             offset += id_len;
-            const int version = (decompressed[offset] << 24) | (decompressed[offset + 1] << 16) |
+            const int version = ((uint32_t)decompressed[offset] << 24) | (decompressed[offset + 1] << 16) |
                                 (decompressed[offset + 2] << 8) | decompressed[offset + 3];
             offset += 4;
             strncpy(remote_mls[remote_ml_found].id, id, 127);
@@ -568,6 +614,8 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
             const size_t local_mod_count = tefkernel_get_mod_count();
 
             local_mods = calloc(512, sizeof(mod_entry_t));
+            remote_mods = calloc(512, sizeof(mod_entry_t));
+            if (!local_mods || !remote_mods) goto allocation_failed;
             size_t local_mod_found = 0;
 
             for (size_t i = 0; i < local_mod_count && local_mod_found < 512; i++) {
@@ -588,7 +636,6 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
                 local_mod_found++;
             }
 
-            remote_mods = calloc(512, sizeof(mod_entry_t));
             size_t remote_mod_found = 0;
 
             for (uint16_t i = 0; i < remote_mod_count && offset < decompressed_size && remote_mod_found < 512; i++) {
@@ -600,7 +647,7 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
                 memcpy(id, decompressed + offset, id_len);
                 id[id_len] = '\0';
                 offset += id_len;
-                const int version = (decompressed[offset] << 24) | (decompressed[offset + 1] << 16) |
+                const int version = ((uint32_t)decompressed[offset] << 24) | (decompressed[offset + 1] << 16) |
                                     (decompressed[offset + 2] << 8) | decompressed[offset + 3];
                 offset += 4;
                 strncpy(remote_mods[remote_mod_found].id, id, 127);
@@ -614,25 +661,7 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
             // 按 ModLoader 分组收集错误
             groups = calloc(64, sizeof(ml_group_t));
             int group_count = 0;
-            if (!local_mls || !remote_mls || !local_mods || !remote_mods || !groups) {
-                free(local_modules);
-                free(remote_modules);
-                free(local_mls);
-                free(remote_mls);
-                free(local_mods);
-                free(remote_mods);
-                free(groups);
-    free(local_modules);
-    free(remote_modules);
-    free(local_mls);
-    free(remote_mls);
-    free(local_mods);
-    free(remote_mods);
-    free(groups);
-    free(decompressed);
-                snprintf(error_msg, error_msg_size, "Memory allocation failed");
-                return false;
-            }
+            if (!groups) goto allocation_failed;
 
             // 检查本地 Mod（缺失或版本不匹配）
             for (size_t i = 0; i < local_mod_found; i++) {
@@ -750,15 +779,23 @@ static bool terraria_netmanager_compare_versions(const uint8_t *remote_data, con
         }
     }
 
+    snprintf(error_msg, error_msg_size, "%s", has_mismatch ? mismatch_details : "OK");
+    goto cleanup;
+
+allocation_failed:
+    has_mismatch = true;
+    snprintf(error_msg, error_msg_size, "Memory allocation failed");
+
+cleanup:
+    free(local_modules);
+    free(remote_modules);
+    free(local_mls);
+    free(remote_mls);
+    free(local_mods);
+    free(remote_mods);
+    free(groups);
     free(decompressed);
-
-    if (has_mismatch) {
-        snprintf(error_msg, error_msg_size, "%s", mismatch_details);
-        return false;
-    }
-
-    snprintf(error_msg, error_msg_size, "OK");
-    return true;
+    return !has_mismatch;
 }
 
 static patch_handle_t terraria_netmanager_create_tefkernel_pack() {
@@ -776,7 +813,7 @@ static patch_handle_t terraria_netmanager_create_tefkernel_pack() {
     // 包结构: 总长度(2) + 类型(1) + 魔数字符串(长度+内容) + gameRelease(4) + versionCode(8) + 压缩数据
     const uint32_t total_length = 2 + 1 + 1 + str_len + 4 + 8 + serialized_size;
 
-    TEKLOG_INFO("New TEFKernel packet: total=%u bytes (data=%u bytes)", total_length, serialized_size);
+    TEKLOG_DEBUG("New TEFKernel packet: total=%u bytes (data=%u bytes)", total_length, serialized_size);
 
     patch_handle_t uint8_type = patchlib_get_basic_type(PATCH_UINT8);
     patch_handle_t new_array = patchlib_array_create(total_length, uint8_type);
@@ -829,7 +866,7 @@ static patch_handle_t terraria_netmanager_create_tefkernel_pack() {
     patchlib_array_copy_from_c(new_array, new_array_c, total_length);
     free(new_array_c);
 
-    TEKLOG_INFO("TEFKernel packet created successfully (%zu bytes)", offset);
+    TEKLOG_DEBUG("TEFKernel packet created successfully (%zu bytes)", offset);
     return new_array;
 }
 
@@ -974,7 +1011,7 @@ void terraria_net_set_mod_message_handler(terraria_net_mod_message_cb cb) {
     g_mod_message_cb = cb;
 }
 
-static int net_mode_now(void) {
+int terraria_net_mode(void) {
     if (!patchlib_is_valid(f_net_mode)) {
         patch_handle_t cls = patchlib_type_get_type("Terraria", "Main");
         if (patchlib_is_valid(cls)) {
@@ -1089,8 +1126,8 @@ void terraria_net_send_mod_message(const char *mod_id, const char *channel,
     if (!mod_id || !*mod_id || !channel || !*channel)
         return;
     tefkernel_crumb("mod message %s/%s len=%d", mod_id, channel, len);
-    if (net_mode_now() != 1) {
-        TEKLOG_WARN("net: mod message 只能在客户端发送 (netMode=%d)", net_mode_now());
+    if (terraria_net_mode() != 1) {
+        TEKLOG_WARN("net: mod message 只能在客户端发送 (netMode=%d)", terraria_net_mode());
         return;
     }
     if (len < 0) len = 0;
@@ -1121,7 +1158,7 @@ void terraria_net_send_mod_message(const char *mod_id, const char *channel,
     buf[o++] = (uint8_t) ((len >> 24) & 0xFF);
     if (len > 0) memcpy(buf + o, data, (size_t) len);
 
-    TEKLOG_INFO("net: 发送 mod message mod=%s channel=%s len=%d total=%zu",
+    TEKLOG_DEBUG("net: 发送 mod message mod=%s channel=%s len=%d total=%zu",
                 mod_id, channel, len, total);
     net_send_raw_packet(buf, (int) total);
     free(buf);
@@ -1141,6 +1178,20 @@ static void resolve_net_sync_methods(void) {
         m_net_send_tile_square =
                 patchlib_type_get_method_by_param_count(cls, "SendTileSquare", 6);
     patchlib_free(cls);
+}
+
+// 31 请求开箱，69 先同步服务端分配的箱号及坐标，79 补发自定义容器放置。
+void terraria_net_chest_message(int message, int target, int number, int x, int y) {
+    resolve_net_sync_methods();
+    if (!patchlib_is_valid(m_net_send_data11))
+        return;
+
+    int ignore = -1, zero = 0, direction = 1;
+    float n2 = (float)x, n3 = (float)y, style = 0;
+    patch_handle_t text = PATCH_NULL;
+    void *args[] = {&message, &target, &ignore, &text, &number,
+                    &n2, &n3, &style, &zero, &ignore, &direction};
+    patchlib_method_invoke_args(m_net_send_data11, PATCH_NULL, NULL, args);
 }
 
 void terraria_net_send_tile_action(int x, int y, int action) {
@@ -1183,7 +1234,7 @@ void terraria_net_send_tile_square(int x, int y, int width, int height) {
         static int logged = 0;
         if (logged < 3) {
             logged++;
-            TEKLOG_INFO("net: tile_square (%d,%d) %dx%d", x, y, width, height);
+            TEKLOG_DEBUG("net: tile_square (%d,%d) %dx%d", x, y, width, height);
         }
     }
 
@@ -1198,7 +1249,7 @@ void terraria_net_send_tile_square(int x, int y, int width, int height) {
 
 void terraria_netmanager_init() {
     if (tefkernel_get_module_count() == 0 && tefkernel_get_ml_count() == 0) {
-        TEKLOG_INFO("No modules or ModLoaders loaded - version isolation disabled, using vanilla networking logic\n"
+        TEKLOG_DEBUG("No modules or ModLoaders loaded - version isolation disabled, using vanilla networking logic\n"
                     "TEFKernel version isolation is skipped, all clients can connect without version checking");
         return;
     }
@@ -1222,7 +1273,6 @@ void terraria_netmanager_init() {
 #else
     send = patchlib_type_get_method(net_message_class, "SendPacket");
     read_buffer = patchlib_type_get_field(message_buffer_class, "readBuffer");
-    read_buffer_max = patchlib_type_get_field(message_buffer_class, "readBufferMax");
     process_data = patchlib_type_get_method(message_buffer_class, "GetData");
 #endif
 
@@ -1234,9 +1284,9 @@ void terraria_netmanager_init() {
                 patchlib_type_get_method_by_param_count(net_message_class, "SendData", 11);
         const patch_handle_t target = patchlib_is_valid(send_data11) ? send_data11 : send_data;
         if (patchlib_is_valid(send_data11)) {
-            TEKLOG_INFO("net: NetMessage.SendData(11) 解析成功，使用强类型 hook");
+            TEKLOG_DEBUG("net: NetMessage.SendData(11) 解析成功，使用强类型 hook");
         } else {
-            TEKLOG_WARN("net: NetMessage.SendData(11) 未解析，退回默认句柄");
+            TEKLOG_DEBUG("net: NetMessage.SendData(11) 未解析，退回默认句柄");
         }
         install_typed_net_hooks(target, send, process_data);
         if (patchlib_is_valid(send_data11))
@@ -1306,7 +1356,7 @@ static bool handle_mod_message(const uint8_t *data, const int length,
     if (patchlib_is_valid(who_am_i))
         patchlib_field_get_value(who_am_i, instance, &client);
 
-    TEKLOG_INFO("net: mod message mod=%s channel=%s len=%u client=%d",
+    TEKLOG_DEBUG("net: mod message mod=%s channel=%s len=%u client=%d",
                 mod_id, channel, data_len, client);
     if (g_mod_message_cb)
         g_mod_message_cb(mod_id, channel, p, (int) data_len, client);
@@ -1329,10 +1379,13 @@ static bool get_data_hook(patch_handle_t instance, void **args,
 #else
     const int start = *(int *) args[0];
     const int length = *(int *) args[1];
-    int buffer_max_size = -1;
+    int packet_end;
     patch_handle_t read_buffer_array = PATCH_NULL;
     patchlib_field_get_value(read_buffer, instance, &read_buffer_array);
-    patchlib_field_get_value(read_buffer_max, NULL, &buffer_max_size);
+    if (length <= 0 || start < 0 || !patchlib_is_valid(read_buffer_array)) {
+        patchlib_free(read_buffer_array);
+        return false;
+    }
     patchlib_array_at(read_buffer_array, start, &msg_type);
 #endif
 
@@ -1341,7 +1394,7 @@ static bool get_data_hook(patch_handle_t instance, void **args,
         static uint8_t seen_ids[256] = {0};
         if (!seen_ids[msg_type]) {
             seen_ids[msg_type] = 1;
-            TEKLOG_INFO("net: first packet msg=%u len=%d", (unsigned) msg_type, length);
+            TEKLOG_DEBUG("net: first packet msg=%u len=%d", (unsigned) msg_type, length);
         }
     }
 
@@ -1350,35 +1403,60 @@ static bool get_data_hook(patch_handle_t instance, void **args,
      * 真正的原版同名消息要继续走原版处理。 */
     tefkernel_crumb("recv msg=%u len=%d", (unsigned) msg_type, length);
 
-    if (msg_type == 155 && length >= 5) {
-        uint8_t payload[4] = {0};
+    // 开箱请求的两个坐标、容量同步的箱号与大小、开箱确认的箱号与坐标。
+    if (((msg_type == 155 || msg_type == 31) && length >= 5) ||
+        (msg_type == 33 && length >= 8)) {
+        uint8_t payload[6] = {0};
+        size_t bytes = msg_type == 33 ? 6 : 4;
 #if defined(__ANDROID__)
-        memcpy(payload, buffer + start + 1, sizeof payload);
+        memcpy(payload, buffer + start + 1, bytes);
 #else
-        for (size_t i = 0; i < sizeof payload; ++i)
-            patchlib_array_at(read_buffer_array, (size_t) start + 1 + i,
-                              &payload[i]);
+        for (size_t i = 0; i < bytes; ++i)
+            patchlib_array_at(read_buffer_array, (size_t)start + 1 + i, &payload[i]);
 #endif
-        const int chest_index = (int) (int16_t) ((uint16_t) payload[0] |
-                                                 ((uint16_t) payload[1] << 8));
-        const int max_items = (int) (int16_t) ((uint16_t) payload[2] |
-                                               ((uint16_t) payload[3] << 8));
-        ensure_synced_chest_exists(chest_index, max_items);
+        const int first = (int16_t)(payload[0] | (payload[1] << 8));
+        const int second = (int16_t)(payload[2] | (payload[3] << 8));
+        if (msg_type == 155) {
+            ensure_synced_chest_exists(first, second);
+        } else if (msg_type == 31 && terraria_net_mode() == 2) {
+            int client = -1;
+            patchlib_field_get_value(who_am_i, instance, &client);
+            if (client >= 0 && client < 255)
+                terraria_tile_prepare_chest(client, first, second);
+        } else if (msg_type == 33 && terraria_net_mode() == 1) {
+            const int y = (int16_t)(payload[4] | (payload[5] << 8));
+            terraria_tile_confirm_chest(first, second, y);
+        }
     }
 
+#if !defined(__ANDROID__)
+    // 普通数据包不需要复制接收缓冲区。每次读取字段都会创建新的托管句柄。
+    if (msg_type != 1 && msg_type != TEFK_MOD_MESSAGE_ID) {
+        patchlib_free(read_buffer_array);
+        return false;
+    }
+    const size_t capacity = patchlib_array_length(read_buffer_array);
+    if ((size_t)start + length > capacity) {
+        patchlib_free(read_buffer_array);
+        return false;
+    }
+    packet_end = start + length;
+#endif
     if (msg_type == TEFK_MOD_MESSAGE_ID) {
 #if defined(__ANDROID__)
         if (handle_mod_message(buffer, length, start, instance))
             return true;
 #else
-        uint8_t *local_buf = malloc((size_t) (buffer_max_size > 0 ? buffer_max_size
-                                                                 : length + 8));
+        uint8_t *local_buf = malloc(packet_end);
         if (local_buf) {
-            patchlib_array_copy_to_c(local_buf, read_buffer_array, buffer_max_size);
+            patchlib_array_copy_to_c(local_buf, read_buffer_array, packet_end);
             const bool consumed = handle_mod_message(local_buf, length, start, instance);
             free(local_buf);
-            if (consumed) return true;
+            patchlib_free(read_buffer_array);
+            return consumed;
         }
+        patchlib_free(read_buffer_array);
+        return false;
 #endif
     }
 
@@ -1389,12 +1467,16 @@ static bool get_data_hook(patch_handle_t instance, void **args,
             const int n = length;
             for (int i = 0; i < n && (i + 1) * 3 < (int) sizeof(hex); ++i)
                 snprintf(hex + i * 3, 4, "%02x ", buffer[start + i]);
-            TEKLOG_INFO("ConnectPacket hex (full %d bytes): %s", n, hex);
+            TEKLOG_DEBUG("ConnectPacket hex (full %d bytes): %s", n, hex);
         }
 #endif
 #if !defined(__ANDROID__)
-        uint8_t *buffer = malloc(buffer_max_size);
-        patchlib_array_copy_to_c(buffer, read_buffer_array, buffer_max_size);
+        uint8_t *buffer = malloc(packet_end);
+        if (!buffer) {
+            patchlib_free(read_buffer_array);
+            return true;
+        }
+        patchlib_array_copy_to_c(buffer, read_buffer_array, packet_end);
 #endif
 
         int client = -1;
@@ -1414,13 +1496,13 @@ static bool get_data_hook(patch_handle_t instance, void **args,
 
         terraria_netmanager_client_connections[client] =
                 terraria_netmanager_parse_tefconnection_packet(buffer + start, length, client);
-        TEKLOG_INFO("GetData msg=1: client=%d start=%d length=%d type=%d", client, start, length,
+        TEKLOG_DEBUG("GetData msg=1: client=%d start=%d length=%d type=%d", client, start, length,
                     terraria_netmanager_client_connections[client]);
 
         if (terraria_netmanager_client_connections[client] != CONNECTION_TYPE_NONE) {
-            TEKLOG_INFO("GetData: TEFKernel connection packet from client %d, converting to vanilla", client);
+            TEKLOG_DEBUG("GetData: TEFKernel connection packet from client %d, converting to vanilla", client);
             if (terraria_netmanager_client_errors[client] != ERROR_NONE) {
-                TEKLOG_WARN("Rejecting client %d: %s", client,
+                TEKLOG_DEBUG("Rejecting client %d: %s", client,
                              terraria_netmanager_error_details[client]);
 
                 // 清理资源
@@ -1460,7 +1542,7 @@ static bool get_data_hook(patch_handle_t instance, void **args,
             snprintf(terraria_netmanager_error_details[client],
                      sizeof(terraria_netmanager_error_details[client]),
                      "Vanilla client detected - TEFKernel required");
-            TEKLOG_INFO("Received vanilla connection packet from client %d", client);
+            TEKLOG_DEBUG("Received vanilla connection packet from client %d", client);
 
             // 收包入口已去掉两字节长度头，仅替换消息正文。
             uint8_t body[] = {1, 1, 'a'};
@@ -1598,7 +1680,7 @@ static void install_typed_hook(const char *label, patch_handle_t method,
     /* 走 patchlib 内部的强类型 hook（同一处 Dobby 使用点），
      * 业务代码不再直接调用 DobbyHook。 */
     if (patchlib_install_typed_hook(method, detour, original)) {
-        TEKLOG_INFO("net: %s 强类型 hook 已安装", label);
+        TEKLOG_DEBUG("net: %s 强类型 hook 已安装", label);
     } else {
         TEKLOG_ERROR("net: %s 强类型 hook 安装失败", label);
     }

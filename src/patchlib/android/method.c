@@ -24,6 +24,7 @@
 
 #include <ffi.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../il2cpp_api.h"
 #include "private.h"
@@ -60,7 +61,7 @@ bool patchlib_method_invoke_args(patch_handle_t method, patch_handle_t instance,
 
     // 静态方法：instance 应该为 NULL
     if (!is_instance && instance != PATCH_NULL) {
-        TEKLOG_WARN("Static method called with non-NULL instance, ignoring instance");
+        TEKLOG_DEBUG("Static method called with non-NULL instance, ignoring instance");
         instance = PATCH_NULL;
     }
 
@@ -288,7 +289,15 @@ bool patchlib_method_invoke_args(patch_handle_t method, patch_handle_t instance,
 
     TEKLOG_DEBUG("Calling method via FFI (nargs=%d)", total_arg_count);
 
-    ffi_call(&cif, FFI_FN(method_ptr), return_value, arg_values);
+    // ARM64 的 libffi 会把窄整数扩展到整个机器字，不能直接写入调用方的 bool 或 int。
+    ffi_arg word = 0;
+    const bool narrow = return_value && return_ffi_type->size < sizeof(word) &&
+                        return_ffi_type->type != FFI_TYPE_VOID &&
+                        return_ffi_type->type != FFI_TYPE_FLOAT &&
+                        return_ffi_type->type != FFI_TYPE_STRUCT;
+    ffi_call(&cif, FFI_FN(method_ptr), narrow ? &word : return_value, arg_values);
+    if (narrow)
+        memcpy(return_value, &word, return_ffi_type->size);
     TEKLOG_DEBUG("Method invocation completed successfully");
 
     /* ---------- 释放 ffi_type ---------- */

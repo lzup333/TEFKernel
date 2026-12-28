@@ -24,8 +24,8 @@
 #include "patchlib/field.h"
 #include "patchlib/type.h"
 #include "terraria/asset.h"
-#include "terraria/language_manager.h"
-#include "terraria/content/prefix_manager.h"
+#include "terraria/wrapper/language_manager.h"
+#include "terraria/wrapper/prefix_manager.h"
 
 /*
 /* ---------- 语言 JSON ----------

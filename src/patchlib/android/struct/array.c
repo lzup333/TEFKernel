@@ -39,12 +39,12 @@ typedef struct il2cpp_array_t {
     // ReSharper disable once CppDeclaratorNeverUsed
     void *m_bounds;
     // ReSharper disable once CppDeclaratorNeverUsed
-    uint32_t m_length;
+    uintptr_t m_length;
     // T *m_values;
 } il2cpp_array_t;
 
 typedef struct il2cpp_array_bound_t {
-    uint32_t length;
+    uintptr_t length;
     int32_t lower_bound;
 } il2cpp_array_bound_t;
 
@@ -348,7 +348,7 @@ patch_handle_t patchlib_array_resize(patch_handle_t src, const size_t nsize, voi
 
     // 复制数据（只复制引用，不深层复制）
     if (osize > 0) {
-        size_t copy_bytes = (size_t)osize * element_size;
+        size_t copy_bytes = (osize < nsize ? osize : nsize) * element_size;
         char* dest_data = (char*)narray + sizeof(il2cpp_array_t);
         const char* src_data = (char*)src + sizeof(il2cpp_array_t);
 
@@ -387,30 +387,21 @@ patch_handle_t patchlib_array_resize_dimension(patch_handle_t src,
 
     const size_t new_rows = dimension == 0 ? nsize : old_rows;
     const size_t new_columns = dimension == 1 ? nsize : columns;
-    if (new_rows > SIZE_MAX / new_columns)
+    if (!il2cpp_array_new_full || !new_columns || new_rows > SIZE_MAX / new_columns)
         return NULL;
 
-    patch_handle_t result = il2cpp_array_new_specific(
-            old_array->m_class, new_rows * new_columns);
+    // IL2CPP 按指针宽度读取每一维的长度和下界，由运行时分配并填写 bounds。
+    uintptr_t lengths[] = {new_rows, new_columns};
+    uintptr_t lower[] = {old_bounds[0].lower_bound, old_bounds[1].lower_bound};
+    const size_t element_size = get_array_element_size(src);
+    if (!element_size || !columns || old_rows > SIZE_MAX / columns ||
+        old_rows * columns != old_array->m_length ||
+        new_rows * new_columns > SIZE_MAX / element_size)
+        return NULL;
+    patch_handle_t result = il2cpp_array_new_full(old_array->m_class, lengths, lower);
     if (!result)
         return NULL;
 
-    il2cpp_array_t *new_array = (il2cpp_array_t *)result;
-    if (!new_array->m_bounds) {
-        TEKLOG_ERROR("resize multidimensional array: missing bounds");
-        return NULL;
-    }
-    il2cpp_array_bound_t *new_bounds =
-            (il2cpp_array_bound_t *)new_array->m_bounds;
-    new_bounds[0].length = (uint32_t)new_rows;
-    new_bounds[1].length = (uint32_t)new_columns;
-    new_bounds[0].lower_bound = old_bounds[0].lower_bound;
-    new_bounds[1].lower_bound = old_bounds[1].lower_bound;
-    new_array->m_length = (uint32_t)(new_rows * new_columns);
-
-    const size_t element_size = get_array_element_size(src);
-    if (element_size == 0)
-        return result;
     if (dimension == 0) {
         const size_t old_bytes = old_rows * columns * element_size;
         memcpy(ARRAY_DATA_START(result), ARRAY_DATA_START(src), old_bytes);

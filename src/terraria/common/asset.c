@@ -28,6 +28,97 @@
 #include "patchlib/il2cpp_api.h"
 #include "patchlib/method.h"
 #include "patchlib/struct/string.h"
+#include "terraria/texture2d.h"
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#include "../../../libs/stb/stb_image.h"
+
+#if defined(__ANDROID__)
+#include "terraria/core/button_manager.h"
+
+bool terraria_button_manager_register_png(const terraria_button_control_desc_t *desc,
+                                         const char *path) {
+    if (!desc || !path) return false;
+    int width, height;
+    unsigned char *pixels = stbi_load(path, &width, &height, NULL, 4);
+    if (!pixels) return false;
+
+    terraria_button_image_t icon = {pixels, (size_t)width * height * 4, width, height};
+    terraria_button_control_desc_t button = *desc;
+    button.button.icon = &icon;
+    bool registered = terraria_button_manager_register_control(&button);
+    stbi_image_free(pixels);
+    return registered;
+}
+#endif
+
+static patch_handle_t load_png_frames(const char *path, int frame, int frames, int repeat) {
+    if (!path || frames < 1 || frame < -1 || frame >= frames || repeat < 1) return PATCH_NULL;
+    int width = 0, height = 0, channels = 0;
+    unsigned char *pixels = stbi_load(path, &width, &height, &channels, 4);
+    if (!pixels) return PATCH_NULL;
+    if (height % frames || height / frames > INT_MAX / repeat) {
+        stbi_image_free(pixels);
+        return PATCH_NULL;
+    }
+    int frame_height = height / frames;
+    int output_height = frame_height * repeat;
+    if (width <= 0 || output_height <= 0 || (size_t)width > SIZE_MAX / 4 / (size_t)output_height) {
+        stbi_image_free(pixels);
+        return PATCH_NULL;
+    }
+    const size_t stride = (size_t)width * 4;
+    const size_t size = stride * (size_t)output_height;
+    unsigned char *data = malloc(size);
+    if (!data) { stbi_image_free(pixels); return PATCH_NULL; }
+    for (int y = 0; y < output_height; ++y) {
+        int source_frame = frame < 0 ? (y / frame_height) % frames : frame;
+        int source_y = source_frame * frame_height + y % frame_height;
+#if defined(__ANDROID__)
+        int destination_y = output_height - 1 - y;
+#else
+        int destination_y = y;
+#endif
+        memcpy(data + (size_t)destination_y * stride, pixels + (size_t)source_y * stride, stride);
+    }
+    stbi_image_free(pixels);
+    /* 游戏纹理使用预乘透明度。 */
+    for (size_t i = 0; i < size; i += 4)
+        for (int c = 0; c < 3; ++c)
+            data[i + c] = (unsigned char)((data[i + c] * data[i + 3] + 127) / 255);
+    patch_handle_t texture = terraria_texture2d_create(width, output_height, TEXTURE_FORMAT_RGBA32, data, size);
+    free(data);
+    return texture;
+}
+
+patch_handle_t terraria_texture2d_load_png(const char *path) {
+    return load_png_frames(path, 0, 1, 1);
+}
+
+patch_handle_t terraria_asset_load_png_frames(const char *path, int frame, int frames, int repeat) {
+    patch_handle_t texture = load_png_frames(path, frame, frames, repeat);
+    if (!patchlib_is_valid(texture)) return PATCH_NULL;
+    patch_handle_t type = terraria_texture2d_get_class();
+    patch_handle_t asset = terraria_asset_create(type, texture);
+    patchlib_free(type);
+    patchlib_free(texture);
+    return asset;
+}
+
+patch_handle_t terraria_asset_load_png(const char *path) {
+    patch_handle_t texture = terraria_texture2d_load_png(path);
+    if (!patchlib_is_valid(texture)) return PATCH_NULL;
+    patch_handle_t type = terraria_texture2d_get_class();
+    patch_handle_t asset = terraria_asset_create(type, texture);
+    patchlib_free(type);
+    patchlib_free(texture);
+    return asset;
+}
 
 static patch_handle_t asset_class = PATCH_NULL;
 
@@ -124,10 +215,6 @@ patch_handle_t terraria_asset_create(patch_handle_t type, patch_handle_t value) 
         asset_name_field = patchlib_type_get_field(asset_generic_class, "Name");
     if (patchlib_is_valid(asset_name_field) && patchlib_is_valid(null_str))
         patchlib_field_set_value(asset_name_field, asset, &null_str);
-
-    TEKLOG_INFO("asset create: class=%p value=%p state=%d name=%p",
-                (void *) asset_generic_class, (void *) value,
-                patchlib_is_valid(asset) ? 2 : -1, (void *) null_str);
 
     patchlib_free(asset_generic_class);
     patchlib_free(asset_ctor);

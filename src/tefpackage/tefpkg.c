@@ -209,7 +209,6 @@ static tefpkg_result_t add_file_to_memory_pkg(tefpkg_t *pkg, tefpkg_entry_t* ent
     // 设置相对偏移（从数据区开始）
     entry->data_offset = pkg->header.data_size;
     pkg->header.data_size += compressed_size;
-    free(compressed_data);
     return TEF_OK;
 }
 
@@ -237,7 +236,6 @@ static tefpkg_result_t add_file_to_file_pkg(const tefpkg_t *pkg, tefpkg_entry_t*
     }
 
     const size_t written = fwrite(compressed_data, 1, compressed_size, pkg->file_handle);
-    free(compressed_data);
 
     if (written != compressed_size) {
         return TEF_ERROR_IO;
@@ -707,9 +705,9 @@ tefpkg_result_t tefpkg_add_entry_from_memory(tefpkg_t *pkg, tefpkg_compress_t co
         result = TEF_ERROR;
     }
 
+    free(compressed_data);
     if (result != TEF_OK) {
         free(new_entry);
-        free(compressed_data);
         return result;
     }
 

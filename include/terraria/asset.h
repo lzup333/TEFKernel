@@ -60,6 +60,14 @@ DEFINE_FUNCTION(patch_handle_t, terraria_asset_get_generic_class, patch_handle_t
  */
 DEFINE_FUNCTION(patch_handle_t, terraria_asset_get_value, patch_handle_t asset)
 
+/* 从 PNG 文件创建纹理资源；返回的句柄由调用方按 PatchLib 规则释放。 */
+DEFINE_FUNCTION(patch_handle_t, terraria_asset_load_png, const char *path)
+/* 从纵向排列的 PNG 中取一帧；repeat 为输出帧数，帧索引从 0 开始。 */
+DEFINE_FUNCTION(patch_handle_t, terraria_asset_load_png_frames, const char *path,
+                int frame, int frames, int repeat)
+/* 加载 PNG 为 Texture2D；用于 Buff 等直接持有纹理的内容。 */
+DEFINE_FUNCTION(patch_handle_t, terraria_texture2d_load_png, const char *path)
+
 #ifdef __cplusplus
 }
 #endif

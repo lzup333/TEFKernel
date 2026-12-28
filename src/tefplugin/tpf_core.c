@@ -20,6 +20,7 @@
  * Created: 2025/12/12
  *******************************************************************************/
 
+#include "terraria/wrapper/npc_manager.h"
 #include "tefplugin/tpf_core.h"
 #include "internal/log.h"
 
@@ -250,7 +251,7 @@ bool tpf_load_plugin(void *handle, plugin_handle_t **out_plugin) {
         return false;
     }
 
-    TEKLOG_INFO("Loading plugin from handle %p", handle);
+    TEKLOG_DEBUG("Loading plugin from handle %p", handle);
 
     if (!g_tpf_symbols.initialized) {
         TEKLOG_DEBUG("Initializing plugin handles vector");
@@ -303,7 +304,7 @@ bool tpf_load_plugin(void *handle, plugin_handle_t **out_plugin) {
                 }
             }
 
-            TEKLOG_INFO("Plugin initialized successfully, handle: %p", (void*)new_plugin);
+            TEKLOG_DEBUG("Plugin initialized successfully, handle: %p", (void*)new_plugin);
             if (out_plugin) *out_plugin = new_plugin;
             return true;
         }
@@ -329,7 +330,7 @@ bool tpf_cleanup_plugin(plugin_handle_t *plugin) {
         return false;
     }
 
-    TEKLOG_INFO("Cleaning up plugin %p (index: %zu)", (void*)plugin, plugin->index);
+    TEKLOG_DEBUG("Cleaning up plugin %p (index: %zu)", (void*)plugin, plugin->index);
 
     if (!shared_plugin_libraries.initialized) {
         TEKLOG_DEBUG("No shared libraries registered, directly freeing plugin");
@@ -384,7 +385,7 @@ bool tpf_cleanup_plugin(plugin_handle_t *plugin) {
     }
 
     free_plugin(plugin);
-    TEKLOG_INFO("Plugin cleanup completed successfully");
+    TEKLOG_DEBUG("Plugin cleanup completed successfully");
     return true;
 }
 
@@ -439,7 +440,7 @@ bool tpf_register_plugin_symbols(plugin_handle_t *plugin) {
     }
 
     const size_t lib_count = tefstd_vector_size(&shared_plugin_libraries.handles);
-    TEKLOG_INFO("Registering symbols for plugin %p to %zu libraries",
+    TEKLOG_DEBUG("Registering symbols for plugin %p to %zu libraries",
                 (void*)plugin, lib_count);
 
     if (lib_count == 0) {
@@ -521,7 +522,7 @@ bool tpf_register_plugin_symbols(plugin_handle_t *plugin) {
 
     // 记录总体结果
     if (any_success) {
-        TEKLOG_INFO("Symbol registration for plugin %p completed: %zu/%zu libraries registered successfully",
+        TEKLOG_DEBUG("Symbol registration for plugin %p completed: %zu/%zu libraries registered successfully",
                     (void*)plugin, success_count, thread_count);
     } else {
         TEKLOG_WARN("Symbol registration for plugin %p completed: 0/%zu libraries registered successfully",
@@ -537,7 +538,7 @@ bool tpf_register_shared_plugin_library(void *handle) {
         return false;
     }
 
-    TEKLOG_INFO("Registering shared plugin library with handle %p", handle);
+    TEKLOG_DEBUG("Registering shared plugin library with handle %p", handle);
 
     // 初始化共享库列表（如果未初始化）
     if (!shared_plugin_libraries.initialized) {
@@ -573,9 +574,9 @@ bool tpf_register_shared_plugin_library(void *handle) {
     const bool registration_result = tpf_register_all_plugin_symbols_to_library(handle);
 
     if (registration_result) {
-        TEKLOG_INFO("Successfully registered existing plugin symbols to library %p", handle);
+        TEKLOG_DEBUG("Successfully registered existing plugin symbols to library %p", handle);
     } else {
-        TEKLOG_WARN("No plugin symbols were registered to library %p (no plugins loaded yet)", handle);
+        TEKLOG_DEBUG("No plugin symbols were registered to library %p (no plugins loaded yet)", handle);
     }
 
     return true;
@@ -618,7 +619,7 @@ bool tpf_initialize_all_plugins() {
     tpf_init_libtefkernel();
 
     if (!g_tpf_symbols.initialized) {
-        TEKLOG_WARN("No plugins loaded, nothing to initialize");
+        TEKLOG_DEBUG("No plugins loaded, nothing to initialize");
         return true;
     }
 
@@ -628,7 +629,7 @@ bool tpf_initialize_all_plugins() {
         return true;
     }
 
-    TEKLOG_INFO("Initializing all %zu plugins", plugin_count);
+    TEKLOG_DEBUG("Initializing all %zu plugins", plugin_count);
 
     bool all_success = true;
 
@@ -663,7 +664,7 @@ bool tpf_initialize_all_plugins() {
     // 第二步：将所有插件的符号注册到所有共享库
     if (!shared_plugin_libraries.initialized) {
         TEKLOG_WARN("Shared libraries not initialized, cannot register symbols");
-        TEKLOG_INFO("All plugins initialization completed: %s",
+        TEKLOG_DEBUG("All plugins initialization completed: %s",
                     all_success ? "success" : "with errors");
         return all_success;
     }
@@ -671,12 +672,12 @@ bool tpf_initialize_all_plugins() {
     const size_t lib_count = tefstd_vector_size(&shared_plugin_libraries.handles);
     if (lib_count == 0) {
         TEKLOG_DEBUG("No shared libraries to register symbols to");
-        TEKLOG_INFO("All plugins initialization completed: %s",
+        TEKLOG_DEBUG("All plugins initialization completed: %s",
                     all_success ? "success" : "with errors");
         return all_success;
     }
 
-    TEKLOG_INFO("Registering all plugin symbols to %zu shared libraries", lib_count);
+    TEKLOG_DEBUG("Registering all plugin symbols to %zu shared libraries", lib_count);
 
     // 为每个共享库注册所有插件的符号
     size_t total_symbols_registered = 0;
@@ -712,9 +713,9 @@ bool tpf_initialize_all_plugins() {
         total_symbols_registered += tefstd_vector_size(&plugin->sym_names);
     }
 
-    TEKLOG_INFO("Symbol registration completed: %zu symbols from %zu plugins registered to %zu/%zu libraries",
+    TEKLOG_DEBUG("Symbol registration completed: %zu symbols from %zu plugins registered to %zu/%zu libraries",
                 total_symbols_registered, plugin_count, successful_libraries, lib_count);
-    TEKLOG_INFO("All plugins initialization completed: %s",
+    TEKLOG_DEBUG("All plugins initialization completed: %s",
                 all_success ? "success" : "with errors");
 
     return all_success;
@@ -737,7 +738,7 @@ bool tpf_register_all_plugin_symbols_to_library(void *handle) {
         return true;
     }
 
-    TEKLOG_INFO("Registering all %zu plugins' symbols to new library %p", plugin_count, handle);
+    TEKLOG_DEBUG("Registering all %zu plugins' symbols to new library %p", plugin_count, handle);
 
     size_t total_symbols_registered = 0;
     bool any_success = false;
@@ -785,7 +786,7 @@ bool tpf_register_all_plugin_symbols_to_library(void *handle) {
         }
     }
 
-    TEKLOG_INFO("Symbol registration completed: %zu symbols registered to library %p, success=%s",
+    TEKLOG_DEBUG("Symbol registration completed: %zu symbols registered to library %p, success=%s",
                 total_symbols_registered, handle, any_success ? "true" : "false");
 
     return any_success;
@@ -811,28 +812,30 @@ tpf_register_symbol(kernel_plugin, #func, (const void *)(func))
 #include "terraria/main.h"
 #include "terraria/texture2d.h"
 #include "terraria/asset.h"
-#include "terraria/recipe_manager.h"
-#include "terraria/language_manager.h"
-#include "terraria/content/item_manager.h"
-#include "terraria/content/content_api.h"
-#include "terraria/content/projectile_manager.h"
-#include "terraria/content/npc_manager.h"
-#include "terraria/content/buff_manager.h"
-#include "terraria/content/tile_manager.h"
-#include "terraria/content/audio_manager.h"
-#include "terraria/content/prefix_manager.h"
+#include "terraria/wrapper/recipe_manager.h"
+#include "terraria/wrapper/language_manager.h"
+#include "terraria/wrapper/item_manager.h"
+#include "terraria/player_events.h"
+#include "terraria/core/content_api.h"
+#include "terraria/wrapper/content_defaults.h"
+#include "terraria/wrapper/projectile_manager.h"
+#include "terraria/wrapper/npc_manager.h"
+#include "terraria/wrapper/buff_manager.h"
+#include "terraria/wrapper/tile_manager.h"
+#include "terraria/wrapper/audio_manager.h"
+#include "terraria/wrapper/prefix_manager.h"
 #include "terraria/gui.h"
 #include "terraria/mod_settings.h"
 #include "tefstd/list.h"
 #include "tefstd/scope.h"
 #if defined(__ANDROID__)
-#include "terraria/content/button_manager.h"
+#include "terraria/wrapper/button_manager.h"
 #else
-#include "terraria/content/keybind_manager.h"
+#include "terraria/wrapper/keybind_manager.h"
 #endif
 
 void tpf_init_libtefkernel() {
-    TEKLOG_INFO("Initializing libtefkernel - creating TPF instance");
+    TEKLOG_DEBUG("Initializing libtefkernel - creating TPF instance");
 
     // 初始化全局数据结构
     if (!g_tpf_symbols.initialized) {
@@ -1131,14 +1134,29 @@ void tpf_init_libtefkernel() {
 
     // asset
     TPF_KERNEL_SYMBOL(terraria_asset_create);
+    TPF_KERNEL_SYMBOL(terraria_asset_load_png);
+    TPF_KERNEL_SYMBOL(terraria_asset_load_png_frames);
+    TPF_KERNEL_SYMBOL(terraria_texture2d_load_png);
     TPF_KERNEL_SYMBOL(terraria_asset_get_generic_class);
     TPF_KERNEL_SYMBOL(terraria_asset_get_value);
 
     // recipe_manager
     TPF_KERNEL_SYMBOL(terraria_recipe_manager_get_current_recipe);
     TPF_KERNEL_SYMBOL(terraria_recipe_set_result);
+    TPF_KERNEL_SYMBOL(terraria_recipe_add_config);
+    TPF_KERNEL_SYMBOL(terraria_recipe_register_named_group);
+    TPF_KERNEL_SYMBOL(terraria_recipe_unregister_named_group);
+    TPF_KERNEL_SYMBOL(terraria_recipe_apply_named_groups);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_named_shop);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_loot);
     TPF_KERNEL_SYMBOL(terraria_recipe_set_material);
     TPF_KERNEL_SYMBOL(terraria_recipe_set_station);
+    TPF_KERNEL_SYMBOL(terraria_recipe_set_environment);
+    TPF_KERNEL_SYMBOL(terraria_recipe_set_condition);
+    TPF_KERNEL_SYMBOL(terraria_recipe_remove_condition);
+    TPF_KERNEL_SYMBOL(terraria_recipe_resolve_vanilla_group);
+    TPF_KERNEL_SYMBOL(terraria_recipe_set_groups);
+    TPF_KERNEL_SYMBOL(terraria_recipe_register_group);
     TPF_KERNEL_SYMBOL(terraria_recipe_add);
     TPF_KERNEL_SYMBOL(terraria_recipe_manager_register_callback);
     TPF_KERNEL_SYMBOL(terraria_recipe_manager_unregister_callback);
@@ -1147,6 +1165,9 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_language_manager_create_localized_text);
     TPF_KERNEL_SYMBOL(terraria_language_manager_get_localized_text);
     TPF_KERNEL_SYMBOL(terraria_language_manager_register_callback);
+    TPF_KERNEL_SYMBOL(terraria_language_manager_set_text);
+    TPF_KERNEL_SYMBOL(terraria_language_manager_remove_texts);
+    TPF_KERNEL_SYMBOL(terraria_language_manager_npc_moods);
     TPF_KERNEL_SYMBOL(terraria_language_manager_unregister_callback);
 
 #if defined(__ANDROID__)
@@ -1156,6 +1177,8 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_button_manager_install);
     TPF_KERNEL_SYMBOL(terraria_button_manager_shutdown);
     TPF_KERNEL_SYMBOL(terraria_button_manager_register);
+    TPF_KERNEL_SYMBOL(terraria_button_manager_register_control);
+    TPF_KERNEL_SYMBOL(terraria_button_manager_register_png);
     TPF_KERNEL_SYMBOL(terraria_button_manager_unregister);
     TPF_KERNEL_SYMBOL(terraria_button_manager_unregister_owner);
     TPF_KERNEL_SYMBOL(terraria_button_manager_down);
@@ -1190,16 +1213,44 @@ void tpf_init_libtefkernel() {
     /* 外观饰品：预留 ArmorIDs 槽位并写入 TextureAssets.Acc* 贴图 */
     TPF_KERNEL_SYMBOL(terraria_item_manager_reserve_accessory_slot);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_equip_effect);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_hold_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_shoot_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_consume_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_stack_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_pickup_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_tooltip_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_bag_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_events);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_shoot_stats_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_shimmer);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_inventory_callback);
+    TPF_KERNEL_SYMBOL(terraria_player_event_register);
+    TPF_KERNEL_SYMBOL(terraria_player_event_unregister);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_armor_effect);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_armor_effect_with_tooltip);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_equip_flag);
     TPF_KERNEL_SYMBOL(terraria_item_manager_cancel_accessory_texture);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_accessory_texture);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_equipment);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_shimmer_target);
     TPF_KERNEL_SYMBOL(terraria_item_manager_accessory_texture_ready);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_wing_stats);
 
     // projectile_manager
     TPF_KERNEL_SYMBOL(terraria_projectile_manager_register_projectile);
+    TPF_KERNEL_SYMBOL(terraria_projectile_manager_set_ai_callbacks);
+    TPF_KERNEL_SYMBOL(terraria_projectile_manager_set_spawn_callback);
+    TPF_KERNEL_SYMBOL(terraria_projectile_manager_spawn);
+    TPF_KERNEL_SYMBOL(terraria_projectile_get_velocity);
+    TPF_KERNEL_SYMBOL(terraria_projectile_set_velocity);
+    TPF_KERNEL_SYMBOL(terraria_projectile_get_position);
+    TPF_KERNEL_SYMBOL(terraria_projectile_set_position);
+    TPF_KERNEL_SYMBOL(terraria_projectile_set_rotation);
+    TPF_KERNEL_SYMBOL(terraria_projectile_face_velocity);
+    TPF_KERNEL_SYMBOL(terraria_projectile_move_toward);
+    TPF_KERNEL_SYMBOL(terraria_projectile_apply_gravity);
+    TPF_KERNEL_SYMBOL(terraria_projectile_manager_set_draw_callbacks);
+    TPF_KERNEL_SYMBOL(terraria_projectile_manager_set_collision_callback);
     TPF_KERNEL_SYMBOL(terraria_projectile_manager_unregister_projectile_by_id);
     TPF_KERNEL_SYMBOL(terraria_projectile_manager_unregister_projectile);
     TPF_KERNEL_SYMBOL(terraria_projectile_manager_get_projectile);
@@ -1217,9 +1268,20 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_npc_id_get_count);
     TPF_KERNEL_SYMBOL(terraria_npc_manager_spawn);
     TPF_KERNEL_SYMBOL(terraria_npc_manager_configure_town);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_ai_callbacks);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_frame_callback);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_spawn_callback);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_draw_callbacks);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_enable_scaling);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_difficulty_stats);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_shop_resolver);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_chat_callback);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_shop_price_callback);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_set_biome_affection);
     TPF_KERNEL_SYMBOL(terraria_npc_manager_configure_town_head);
     TPF_KERNEL_SYMBOL(terraria_npc_manager_drop_item);
     TPF_KERNEL_SYMBOL(terraria_npc_manager_configure_extra);
+    TPF_KERNEL_SYMBOL(terraria_npc_manager_configure_named_extra);
     TPF_KERNEL_SYMBOL(terraria_npc_manager_is_npc_rescued);
 
     // buff_manager
@@ -1234,17 +1296,40 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_buff_manager_add_ex);
     TPF_KERNEL_SYMBOL(terraria_buff_manager_time);
     TPF_KERNEL_SYMBOL(terraria_buff_manager_remove);
+    TPF_KERNEL_SYMBOL(terraria_buff_manager_set_npc_update);
+    TPF_KERNEL_SYMBOL(terraria_buff_manager_set_reapply_cap);
+    TPF_KERNEL_SYMBOL(terraria_buff_manager_set_npc_reapply_cap);
+    TPF_KERNEL_SYMBOL(terraria_buff_manager_add_npc);
+    TPF_KERNEL_SYMBOL(terraria_buff_manager_npc_time);
+    TPF_KERNEL_SYMBOL(terraria_buff_manager_remove_npc);
     TPF_KERNEL_SYMBOL(terraria_buff_manager_clear_debuffs);
     TPF_KERNEL_SYMBOL(terraria_buff_manager_refresh_display_text);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_register_tile);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_register_with_outline);
+    TPF_KERNEL_SYMBOL(terraria_tile_manager_set_wire_callback);
+    TPF_KERNEL_SYMBOL(terraria_tile_manager_set_rules);
+    TPF_KERNEL_SYMBOL(terraria_tile_manager_set_animation);
+    TPF_KERNEL_SYMBOL(terraria_tile_manager_set_interaction_animation);
+    TPF_KERNEL_SYMBOL(terraria_tile_manager_set_random_update_callback);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_unregister_tile);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_get_tile);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_find_tile);
+    TPF_KERNEL_SYMBOL(terraria_content_write_default);
+    TPF_KERNEL_SYMBOL(terraria_content_difficulty_tier);
+    TPF_KERNEL_SYMBOL(terraria_content_set_vanilla_sound);
+    TPF_KERNEL_SYMBOL(terraria_content_bind_sound);
+    TPF_KERNEL_SYMBOL(terraria_content_bind_vanilla_sound);
+    TPF_KERNEL_SYMBOL(terraria_content_set_object_default);
+    TPF_KERNEL_SYMBOL(terraria_content_set_default);
+    TPF_KERNEL_SYMBOL(terraria_content_get_default);
+    TPF_KERNEL_SYMBOL(terraria_content_set_reference);
+    TPF_KERNEL_SYMBOL(terraria_content_set_npc_difficulty_default);
     TPF_KERNEL_SYMBOL(terraria_content_find);
+    TPF_KERNEL_SYMBOL(terraria_content_resolve);
     TPF_KERNEL_SYMBOL(terraria_content_get);
     TPF_KERNEL_SYMBOL(terraria_tile_id_get_count);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_set_merge);
+    TPF_KERNEL_SYMBOL(terraria_tile_manager_set_references);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_get_origin);
     TPF_KERNEL_SYMBOL(terraria_tile_container_slot_count);
     TPF_KERNEL_SYMBOL(terraria_tile_container_index);
@@ -1263,6 +1348,11 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_gui_image);
 
     // audio_manager
+    TPF_KERNEL_SYMBOL(terraria_audio_manager_decode);
+    TPF_KERNEL_SYMBOL(terraria_audio_manager_load_file);
+    TPF_KERNEL_SYMBOL(terraria_audio_manager_get_vanilla);
+    TPF_KERNEL_SYMBOL(terraria_audio_manager_play_vanilla);
+    TPF_KERNEL_SYMBOL(terraria_audio_manager_free_decoded);
     TPF_KERNEL_SYMBOL(terraria_audio_manager_register);
     TPF_KERNEL_SYMBOL(terraria_audio_manager_unregister);
     TPF_KERNEL_SYMBOL(terraria_audio_manager_play);
@@ -1287,7 +1377,7 @@ void tpf_init_libtefkernel() {
 
     // 将内核插件添加到全局列表
     if (tefstd_vector_push_back(&g_tpf_symbols.plugin_handles, &kernel_plugin)) {
-        TEKLOG_INFO("Kernel TPF instance created successfully with %zu symbols",
+        TEKLOG_DEBUG("Kernel TPF instance created successfully with %zu symbols",
                     tefstd_vector_size(&kernel_plugin->sym_names));
     } else {
         TEKLOG_ERROR("Failed to add kernel plugin to global list");

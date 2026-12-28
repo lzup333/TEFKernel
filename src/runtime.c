@@ -284,7 +284,7 @@ static int hotreload_thread_func(void* arg) {
  */
 void tefkernel_start_hotreload_thread(void) {
     if (g_hotreload_running) {
-        TEKLOG_WARN("Hot reload thread is already running");
+        TEKLOG_DEBUG("Hot reload thread is already running");
         return;
     }
 

@@ -53,7 +53,7 @@ void terraria_texture2d_init(const bool is_server) {
 
 patch_handle_t terraria_texture2d_create(int width, int height, texture_format_t texture_format, void* data, size_t data_size) {
     if (server_mode) {
-        TEKLOG_INFO("terraria_texture2d_create: Server mode, returning NULL");
+        TEKLOG_DEBUG("terraria_texture2d_create: Server mode, returning NULL");
         return PATCH_NULL;
     }
 
@@ -137,7 +137,7 @@ patch_handle_t terraria_texture2d_create(int width, int height, texture_format_t
     }
     TEKLOG_DEBUG("terraria_texture2d_create: data_array = %p", data_array);
 
-    TEKLOG_INFO("terraria_texture2d_create: Copying data to array...");
+    TEKLOG_DEBUG("terraria_texture2d_create: Copying data to array...");
     bool copy_result = patchlib_array_copy_from_c(data_array, data, data_size);
     TEKLOG_DEBUG("terraria_texture2d_create: Copy result: %d", copy_result);
 

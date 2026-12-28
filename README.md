@@ -13,12 +13,13 @@ TEFKernel 在设计之初就考虑了广泛的兼容性，目前已完整支持�
 | 平台           | 支持架构                               | 加载器实现                 | 运行时后端    |
 |:---------------|:---------------------------------------|:---------------------------|:--------------|
 | **🤖 Android** | ARM64 (arm64-v8a) | Java + ContentProvider     | IL2CPP        |
-| **🪟 Windows** | x86_64, x86                            | C# (.NET Framework / .NET) | Mono / DotNet |
-| **🐧 Linux**   | x86_64, x86                            | C# (.NET Core / Mono)      | Mono / DotNet |
-| **🍎 macOS**   | x86_64, ARM64 (Apple Silicon)          | C# (.NET Core / Mono)      | Mono / DotNet |
+| **🪟 Windows** | x86_64                                 | C# (.NET 10)               | DotNet        |
+| **🐧 Linux**   | x86_64                                 | C# (.NET Core / Mono)      | Mono / DotNet |
 
-> **💡 注意**：在 Windows/Linux/macOS 平台上，TEFKernel 通过一个 C# 加载器（`tefloader`）启动游戏进程，并在游戏入口点之前注入内核库，实现对不同 .NET 运行时的统一支持。🎯
+> **💡 注意**：在 Windows/Linux 平台上，TEFKernel 通过一个 C# 加载器（`tefloader`）启动游戏进程，并在游戏入口点之前注入内核库，实现对不同 .NET 运行时的统一支持。🎯
 
+
+Windows 客户端使用 TEFManager 生成的 x64 兼容副本。添加原版 Windows Terraria 可执行文件即可生成副本。
 
 ## ⚙️ 核心技术原理
 
@@ -61,7 +62,7 @@ Hook 触发时调用 init_tefkernel(workdir, isServer) ⚡
 
 **关键组件** 🔑：
 - `Program.cs`：命令行参数解析、内核库加载、游戏程序集加载与入口点调用。⚙️
-- `LibLoader.cs`：跨平台动态库加载抽象层，统一了 Windows (`LoadLibraryExW`)、Linux (`dlopen`) 和 macOS (`dlopen`) 的 API 差异，并特别处理了 Wine 环境的兼容性。🔄
+- `LibLoader.cs`：跨平台动态库加载抽象层，统一了 Windows (`LoadLibraryExW`)、Linux (`dlopen`) 的 API 差异，并特别处理了 Wine 环境的兼容性。🔄
 - `HookManager.cs`：基于 Harmony 的 Hook 管理器，将 C# 层的 Prefix/Postfix 回调转换为 C 层可调用的函数指针，实现了 C# 与 C 之间的双向 Hook 传递。🌉
 
 ### 🔍 多平台运行时抽象 (PatchLib)
@@ -127,7 +128,7 @@ typedef struct __attribute__((packed)) {
 
 - **崩溃处理器** (`crash_handler.c`) 🚨：
     - Windows：使用 `SetUnhandledExceptionFilter` 捕获结构化异常。🪟
-    - Linux/macOS/Android：使用 `sigaction` 捕获 `SIGSEGV`, `SIGABRT`, `SIGFPE` 等信号。🐧🍎🤖
+    - Linux/Android：使用 `sigaction` 捕获 `SIGSEGV`, `SIGABRT`, `SIGFPE` 等信号。🐧🤖
     - 崩溃时自动打印调用栈（通过 `backtrace` 或 `_Unwind_Backtrace`），并将日志刷新到磁盘。📝
 
 - **异步日志系统** (`log.c`) 📋：
@@ -169,6 +170,7 @@ TEFKernel 项目使用了以下优秀的开源库来实现其核心功能：
 | **[Dobby](https://github.com/jmpews/Dobby)**   | 跨平台 Hook 框架，用于拦截和修改函数调用（IL2CPP/Android 平台核心）                                                | MIT          |
 | **[libffi 3.8.3](https://github.com/libffi/libffi/releases/tag/v3.8.3)** | Android 原生函数调用和回调 | MIT |
 | **[xDL](https://github.com/hexhacking/xDL)**   | Android 平台的增强版 `dlopen`/`dlsym`，用于可靠地定位和加载 `libil2cpp.so`                                         | MIT          |
+| **[stb_image](https://github.com/nothings/stb)** | PNG 贴图解码 | MIT / 公共领域 |
 
 ### 桌面端额外依赖
 
@@ -179,10 +181,11 @@ TEFKernel 项目使用了以下优秀的开源库来实现其核心功能：
 > **💡 说明**：
 > - 所有第三方库均在其原始许可证下使用，TEFKernel 不会修改它们的许可证条款。
 > - Android 构建使用仓库内的 libffi 官方源码，由项目的 CMake 配置构建。参见 [上游来源与校验值](libs/libffi/UPSTREAM.md)和 [MIT 许可证原文](libs/libffi/LICENSE)。
-> - HarmonyX 仅在桌面端（Windows/Linux/macOS）的 C# 加载器中使用，Android 平台不依赖该库。
+> - HarmonyX 仅在桌面端（Windows/Linux）的 C# 加载器中使用，Android 平台不依赖该库。
 > - Dobby 仅在移动端集成，桌面端不依赖该库
 
 ### 开发文档
+#### - **[内容与原生 Mod API](https://github.com/lzup333/TEFKernel-KernelLoader/blob/main/documents/content.md)**
 #### - **[patchlib](documents/patchlib.md)**
 #### - **[memdl](https://github.com/eternalfuture-e38299/memdl)**
 #### - **[tefstd](documents/tefstd.md)**
@@ -191,6 +194,6 @@ TEFKernel 项目使用了以下优秀的开源库来实现其核心功能：
 #### - **[module](documents/module.md)**
 #### - **[modloader](documents/modloader.md)**
 * 别忘了将`tef_api_imp.c`添加到编译文件中
-* 如果你想学习Mod开发，你应该去看对应ModLoader的开发文档，TEFKernel并没有对Mod进行标准统一，我们认为Mod定义应该留给ModLoader
+* 原生 Mod 可使用[内容结构体接口](https://github.com/lzup333/TEFKernel-KernelLoader/blob/main/documents/content.md)；使用脚本加载器时，请参考对应加载器的文档。
 
 欢迎通过 GitHub Issues 和 Pull Requests 为本项目做出贡献！🤝✨
