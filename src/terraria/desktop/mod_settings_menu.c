@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "internal/log.h"
+#include "internal/terraria/wrapper/language_manager.h"
 #include "patchlib/field.h"
 #include "patchlib/method.h"
 #include "patchlib/struct/string.h"
@@ -15,7 +16,7 @@
 #include "terraria/gui.h"
 
 /* PatchLib GUI 颜色按 RGBA 内存顺序打包；半透明面板沿用原版预乘色。 */
-#define RGBA(r, g, b, a) ((unsigned)(r) | ((unsigned)(g) << 8) | ((unsigned)(b) << 16) | ((unsigned)(a) << 24))
+#define RGBA(r, g, b, a) ((unsigned)(b) | ((unsigned)(g) << 8) | ((unsigned)(r) << 16) | ((unsigned)(a) << 24))
 #define MENU_BACK RGBA(22, 10, 62, 174)     /* IngameOptions 外框，乘 0.685 */
 #define MENU_PANEL RGBA(49, 51, 118, 200)   /* Utils.DrawInvBG 默认底板，乘 0.785 */
 #define MENU_HOVER RGBA(64, 70, 163, 220)
@@ -29,7 +30,7 @@
 /* 标题与暂停菜单分别接入，页面状态与配置注册共用。 */
 enum { TITLE_SETTINGS_MODE = 11 };
 enum source { NONE, TITLE, PAUSE };
-enum page { MODS, OPTIONS };
+enum page { MODS, CATEGORIES, OPTIONS };
 struct rect { float x, y, w, h; };
 struct frame { int w, h, x, y; bool click; };
 
@@ -95,6 +96,11 @@ static bool button(struct rect r, struct frame *f, const char *label, bool enabl
 }
 
 static void text_for(const char *key, const char *fallback, char *buf, size_t size) {
+    const char *translated = terraria_language_manager_ui_text(key);
+    if (translated) {
+        snprintf(buf, size, "%s", translated);
+        return;
+    }
     snprintf(buf, size, "%s", fallback);
     patch_handle_t k = patchlib_string_create(key), value = PATCH_NULL;
     if (k) {
@@ -284,10 +290,13 @@ static void draw_page(struct frame f) {
     draw_shade(f);
     terraria_gui_rect(x, y, w, h, MENU_BACK);
     terraria_gui_rect(x + 8, y + 42, w - 16, h - 94, MENU_PANEL);
-    const char *title = page == OPTIONS && p ? p->title : "TEFModSettings.Title";
-    localized((struct rect){x + 18, y + 10, 0, 0}, title, page == OPTIONS ? key_suffix(title) : "Mod Settings", 1.1f);
+    const char *title = p ? p->title : page == CATEGORIES ? terraria_mod_settings_group_title(selected_mod) : "TEFModSettings.Title";
+    localized((struct rect){x + 18, y + 10, 0, 0}, title, page != MODS ? key_suffix(title) : "Mod Settings", 1.1f);
     if (local_button((struct rect){x + 16, y + h - 45, 128, 30}, &under, "TEFModSettings.Back", "Back", true)) {
-        if (page == OPTIONS) { page = MODS; offset = 0; }
+        if (page != MODS) {
+            page = page == OPTIONS && terraria_mod_settings_group_title(selected_mod) ? CATEGORIES : MODS;
+            offset = 0;
+        }
         else close_page();
         return;
     }
@@ -296,7 +305,8 @@ static void draw_page(struct frame f) {
     if (p) count = (int)p->count;
     else {
         for (size_t i = 0; i < TERRARIA_MOD_SETTINGS_MAX_PAGES; ++i)
-            if (terraria_mod_settings_page_at(i)) slots[count++] = i;
+            if (terraria_mod_settings_visible(i, page == MODS ? TERRARIA_MOD_SETTINGS_MAX_PAGES : selected_mod))
+                slots[count++] = i;
         if (!count) localized((struct rect){x + 18, y + 60, 0, 0}, "TEFModSettings.Empty", "No compatible mods", 0.85f);
     }
     const int visible = (int)((h - 102) / 35);
@@ -308,10 +318,12 @@ static void draw_page(struct frame f) {
         const float row_y = y + 52 + (i - offset) * 35;
         if (!p) {
             const terraria_mod_settings_t *mod = terraria_mod_settings_page_at(slots[i]);
+            const char *group = page == MODS ? terraria_mod_settings_group_title(slots[i]) : NULL;
+            const char *label = group ? group : mod->title;
             if (local_button((struct rect){x + 16, row_y, w - 32, 30}, &under,
-                             mod->title, key_suffix(mod->title), true)) {
+                             label, key_suffix(label), true)) {
                 selected_mod = slots[i];
-                page = OPTIONS;
+                page = group ? CATEGORIES : OPTIONS;
                 offset = 0;
                 return;
             }
@@ -326,6 +338,10 @@ static void draw_page(struct frame f) {
         char number[32] = {0};
         bool change;
         if (!enabled) change = local_button(r, &under, "TEFModSettings.CustomOnly", "Custom only", false);
+        else if (!setting->step) {
+            if (local_button(r, &under, "TEFModSettings.Confirm", "Confirm", true)) p->set((size_t)i, 0);
+            continue;
+        }
         else if (setting->choices && value >= setting->min && value <= setting->max) {
             const char *key = setting->choices[value - setting->min];
             change = local_button(r, &under, key, key_suffix(key), true);

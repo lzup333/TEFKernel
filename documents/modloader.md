@@ -220,6 +220,15 @@ gcc -shared -fPIC -I/path/to/tefkernel minimal_modloader.c -o libminimal_ml.dyli
 
 ## 📚 API 参考
 
+### 查询当前语言
+
+TEFKernel 1.5.2起，包含`terraria/wrapper/language_manager.h`后可以调用
+`language_culture_t terraria_language_manager_get_current_culture(void)`。
+函数返回最近一次`LanguageManager.LoadLanguage`传入的语言编号，在本次语言回调执行前更新。
+首次加载前或编号无法识别时返回`LANGUAGE_UNKNOWN`（0）。例如简体中文为`LANGUAGE_CHINESE_SIMPLIFIED`（7）。
+若语言包加载中文后把`ActiveCulture`改回英文槽位，查询仍返回7。仅替换文字而不调用语言加载方法不会更改该值。
+手动绘制的界面应在重绘时查询，避免永久缓存启动语言。
+
 ### ModLoader 信息结构
 
 ```c

@@ -39,6 +39,7 @@ extern "C" {
 #endif
 
 typedef enum {
+  LANGUAGE_UNKNOWN = 0,
   LANGUAGE_ENGLISH = 1,
   LANGUAGE_GERMAN = 2,
   LANGUAGE_ITALIAN = 3,
@@ -52,6 +53,9 @@ typedef enum {
   LANGUAGE_KOREAN = 11,
   LANGUAGE_CHINESE_TRADITIONAL = 12
 } language_culture_t;
+
+/* 最近一次LoadLanguage传入的语言，未加载或无法识别时返回LANGUAGE_UNKNOWN。 */
+DEFINE_FUNCTION(language_culture_t, terraria_language_manager_get_current_culture, void)
 
 /* 登记游戏本地化键值，内核复制字符串；owner 用于卸载时清理。 */
 DEFINE_FUNCTION(bool, terraria_language_manager_set_text, const void *owner,

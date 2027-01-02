@@ -220,6 +220,16 @@ gcc -shared -fPIC -I/path/to/tefkernel minimal_modloader.c -o libminimal_ml.dyli
 
 ## 📚 API Reference
 
+### Current language
+
+Since TEFKernel 1.5.2, include `terraria/wrapper/language_manager.h` and call
+`language_culture_t terraria_language_manager_get_current_culture(void)`.
+The kernel records the culture passed to the latest `LanguageManager.LoadLanguage` call
+before invoking language callbacks. It returns `LANGUAGE_UNKNOWN` (0) before the first load
+or for an unknown ID. Loading Simplified Chinese returns `LANGUAGE_CHINESE_SIMPLIFIED` (7)
+even if a pack later resets `ActiveCulture` to an English menu slot. Replacing individual
+strings alone does not change the culture. Query again when redrawing localized UI.
+
 ### ModLoader Information Structure
 
 ```c

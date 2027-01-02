@@ -30,6 +30,8 @@ extern "C" {
 #endif
 
 void terraria_language_manager_init();
+/* 解析 TEFModUI 标签，缺少当前语言时回退到英语。 */
+const char *terraria_language_manager_ui_text(const char *key);
 
 // Windows 专用：确保 LanguageManager 在 LocalizedText.Empty 之前完成静态初始化
 void terraria_language_manager_ensure_initialized();

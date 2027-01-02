@@ -1166,6 +1166,7 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_language_manager_create_localized_text);
     TPF_KERNEL_SYMBOL(terraria_language_manager_get_localized_text);
     TPF_KERNEL_SYMBOL(terraria_language_manager_register_callback);
+    TPF_KERNEL_SYMBOL(terraria_language_manager_get_current_culture);
     TPF_KERNEL_SYMBOL(terraria_language_manager_set_text);
     TPF_KERNEL_SYMBOL(terraria_language_manager_remove_texts);
     TPF_KERNEL_SYMBOL(terraria_language_manager_npc_moods);
@@ -1349,6 +1350,7 @@ void tpf_init_libtefkernel() {
 
     // gui
     TPF_KERNEL_SYMBOL(terraria_mod_settings_register_page);
+    TPF_KERNEL_SYMBOL(terraria_mod_settings_register_category);
     TPF_KERNEL_SYMBOL(terraria_mod_settings_unregister_page);
     TPF_KERNEL_SYMBOL(terraria_gui_add_draw);
     TPF_KERNEL_SYMBOL(terraria_gui_remove_draw);

@@ -13,6 +13,7 @@
 #include "internal/terraria/wrapper/button_profile_cache.h"
 #include "internal/terraria/wrapper/button_scroll.h"
 #include "internal/terraria/core/button_manager.h"
+#include "internal/terraria/wrapper/language_manager.h"
 #include "internal/kernel_state.h"
 #include "patchlib/field.h"
 #include "patchlib/il2cpp_api.h"
@@ -1372,6 +1373,11 @@ static void scroll_overlay_postfix(patch_handle_t setting, void **arguments,
 static bool scroll_over_prefix(patch_handle_t setting, void **arguments,
                                const patch_method_signature_t *signature,
                                void *result);
+static const char *action_label(const button_action_t *action) {
+    const char *translated = terraria_language_manager_ui_text(action->name);
+    return translated ? translated : action->name;
+}
+
 static bool native_name_prefix(patch_handle_t instance, void **arguments,
                                const patch_method_signature_t *signature,
                                void *result);
@@ -2696,7 +2702,7 @@ static bool native_name_prefix(patch_handle_t instance, void **arguments,
     }
     button_action_t *action = action_from_native_id(id);
     if (!action) return false;
-    *(patch_handle_t *)result = patchlib_string_create(action->name);
+    *(patch_handle_t *)result = patchlib_string_create(action_label(action));
     return true;
 }
 
@@ -2764,7 +2770,7 @@ static bool value_prefix(patch_handle_t setting, void **arguments,
     active_key(setting, key, sizeof(key));
     button_action_t *action = button_state_find_action_by_key(&state, key);
     if (!action) return false;
-    *(patch_handle_t *)result = patchlib_string_create(action->name);
+    *(patch_handle_t *)result = patchlib_string_create(action_label(action));
     return true;
 }
 
@@ -2783,7 +2789,7 @@ static void draw_mod_button_face(const button_action_t *action,
         bounds.y + (bounds.height - icon_size) / 2, icon_size, icon_size};
     const bool has_icon = draw_action_icon(action, icon);
     if (!has_icon && action->show_label) {
-        draw_text(action->name, bounds,
+        draw_text(action_label(action), bounds,
                   action->enabled ? make_color(245, 247, 255, 255)
                                   : make_color(130, 135, 150, 255),
                   true);

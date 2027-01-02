@@ -47,16 +47,38 @@ static char *text_json[13];
 static bool text_callback_registered;
 static bool text_dirty = true;
 static int last_text_culture;
+static const char ui_category[] = "TEFModUI";
+
+language_culture_t terraria_language_manager_get_current_culture(void) {
+    return last_text_culture >= LANGUAGE_ENGLISH && last_text_culture <= LANGUAGE_CHINESE_TRADITIONAL
+        ? (language_culture_t)last_text_culture : LANGUAGE_UNKNOWN;
+}
 
 /* 注册时按所有者和文本键查找，避免大量 NPC 心情反复扫描整张表。 */
 static size_t text_bucket(const void *owner, int culture, const char *category, const char *key) {
-    uintptr_t hash = (uintptr_t)owner ^ (unsigned)culture;
+    uintptr_t hash = (!strcmp(category, ui_category) ? 0 : (uintptr_t)owner) ^ (unsigned)culture;
     for (const unsigned char *p = (const unsigned char *)category; *p; ++p)
         hash = (hash ^ *p) * 16777619u;
     hash = (hash ^ 0xffu) * 16777619u;
     for (const unsigned char *p = (const unsigned char *)key; *p; ++p)
         hash = (hash ^ *p) * 16777619u;
     return (size_t)hash & (LANGUAGE_BUCKETS - 1);
+}
+
+static const char *find_ui_text(const char *key, int culture) {
+    const size_t bucket = text_bucket(NULL, culture, ui_category, key);
+    for (const language_entry_t *e = text_buckets[bucket]; e; e = e->hash_next)
+        if (e->culture == culture && !strcmp(e->category, ui_category) && !strcmp(e->key, key))
+            return e->text;
+    return NULL;
+}
+
+const char *terraria_language_manager_ui_text(const char *key) {
+    const size_t prefix = sizeof(ui_category) - 1;
+    if (!key || strncmp(key, ui_category, prefix) || key[prefix] != '.') return NULL;
+    key += prefix + 1;
+    const char *text = find_ui_text(key, terraria_language_manager_get_current_culture());
+    return text ? text : find_ui_text(key, LANGUAGE_ENGLISH);
 }
 
 static char *copy_text(const char *s) {
@@ -249,6 +271,8 @@ static void load_language_postfix(patch_handle_t instance, void **args,
 
   int legacy_id = 0;
   patchlib_field_get_value(legacy_id_f, *(patch_handle_t *)args[0], &legacy_id);
+  const bool culture_changed = legacy_id != last_text_culture;
+  last_text_culture = legacy_id;
 
   for (int i = 0; i < tefstd_vector_size(&g_callback); ++i) {
     terraria_languager_manager_get_localized_text_t callback =
@@ -282,8 +306,7 @@ static void load_language_postfix(patch_handle_t instance, void **args,
   patchlib_method_invoke_args(process_copy_commands_in_texts, instance, NULL,
                               NULL);
 #endif
-  if (legacy_id != last_text_culture) {
-    last_text_culture = legacy_id;
+  if (culture_changed) {
     terraria_buff_manager_refresh_display_text(NULL);
   }
 }

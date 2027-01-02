@@ -8,6 +8,7 @@
 
 #include "internal/log.h"
 #include "terraria/wrapper/language_manager.h"
+#include "internal/terraria/wrapper/language_manager.h"
 #include "terraria/mod_settings.h"
 #include "patchlib/field.h"
 #include "patchlib/method.h"
@@ -24,7 +25,7 @@ enum { ROW_BACK, ROW_MOD, ROW_FIRST = ROW_MOD + TERRARIA_MOD_SETTINGS_MAX_PAGES,
        ROW_PULLDOWN = ROW_FIRST + TERRARIA_MOD_SETTINGS_MAX_ROWS,
        ROW_TOGGLE = ROW_PULLDOWN + TERRARIA_MOD_SETTINGS_MAX_ROWS,
        ROW_LIMIT = ROW_TOGGLE + TERRARIA_MOD_SETTINGS_MAX_ROWS };
-enum menu_page { PAGE_VANILLA, PAGE_MODS, PAGE_OPTIONS };
+enum menu_page { PAGE_VANILLA, PAGE_MODS, PAGE_CATEGORIES, PAGE_OPTIONS };
 static patch_handle_t button_type, button_ctor, all_settings, entry_id, entry_order, entry_category;
 static patch_handle_t text_value, category_settings, select_category, selected_field;
 static patch_handle_t pulldown_type, pulldown_ctor, pulldown_close, pulldown_open, overlay_entry;
@@ -43,6 +44,7 @@ static char draft[24];
 static bool bad_input;
 static enum menu_page page;
 static size_t selected_mod = TERRARIA_MOD_SETTINGS_MAX_PAGES, registry_revision;
+static size_t parent_mod = TERRARIA_MOD_SETTINGS_MAX_PAGES;
 static int input = -1;
 static bool refresh_category, reset_scroll;
 
@@ -55,6 +57,7 @@ static void close_input(void) {
 static void navigate(enum menu_page next) {
     close_input();
     page = next;
+    if (next == PAGE_VANILLA || next == PAGE_MODS) parent_mod = TERRARIA_MOD_SETTINGS_MAX_PAGES;
     if (next != PAGE_OPTIONS) selected_mod = TERRARIA_MOD_SETTINGS_MAX_PAGES;
     refresh_category = reset_scroll = true;
 }
@@ -74,6 +77,8 @@ static patch_handle_t menu_text(const char *key, const char *fallback) {
 }
 
 static patch_handle_t named_text(const char *key) {
+    const char *translated = terraria_language_manager_ui_text(key);
+    if (translated) return patchlib_string_create(translated);
     const char *suffix = strrchr(key, '.');
     return menu_text(key, suffix ? suffix + 1 : key);
 }
@@ -187,8 +192,8 @@ static bool hide_setting(patch_handle_t overlay, void **args,
         ? id - MOD_SETTINGS_ID : -1;
     if (index < 0 && page == PAGE_VANILLA) return false;
     bool visible = (index == ROW_BACK && page == PAGE_VANILLA) ||
-                   (index >= ROW_MOD && index < ROW_FIRST && page == PAGE_MODS &&
-                    terraria_mod_settings_page_at((size_t)(index - ROW_MOD)));
+                   (index >= ROW_MOD && index < ROW_FIRST && (page == PAGE_MODS || page == PAGE_CATEGORIES) &&
+                    terraria_mod_settings_visible((size_t)(index - ROW_MOD), parent_mod));
     if (provider && page == PAGE_OPTIONS && index >= ROW_FIRST) {
         const size_t i = (size_t)(index - (index >= ROW_TOGGLE ? ROW_TOGGLE :
                                          index >= ROW_PULLDOWN ? ROW_PULLDOWN : ROW_FIRST));
@@ -216,9 +221,9 @@ static void order_entries(patch_handle_t overlay, void **args, void *result,
         size_t front = 0;
         int order[ROW_LIMIT], used = 0;
         order[used++] = ROW_BACK;
-        if (page == PAGE_MODS)
+        if (page == PAGE_MODS || page == PAGE_CATEGORIES)
             for (size_t i = 0; i < TERRARIA_MOD_SETTINGS_MAX_PAGES; ++i)
-                if (terraria_mod_settings_page_at(i)) order[used++] = ROW_MOD + (int)i;
+                if (terraria_mod_settings_visible(i, parent_mod)) order[used++] = ROW_MOD + (int)i;
         if (page == PAGE_OPTIONS && provider)
             for (size_t i = 0; i < provider->count; ++i) order[used++] = setting_row(i);
         for (int k = 0; k < used && front < (size_t)count; ++k) {
@@ -439,7 +444,10 @@ static bool close_page(patch_handle_t overlay, void **args,
     (void)result;
     if (page == PAGE_VANILLA) return false;
     if (input >= 0) { close_input(); return true; }
-    if (!close_pulldown(overlay)) navigate(page == PAGE_OPTIONS ? PAGE_MODS : PAGE_VANILLA);
+    if (!close_pulldown(overlay)) {
+        if (page == PAGE_OPTIONS && parent_mod < TERRARIA_MOD_SETTINGS_MAX_PAGES) navigate(PAGE_CATEGORIES);
+        else navigate(page == PAGE_MODS ? PAGE_VANILLA : PAGE_MODS);
+    }
     return true;
 }
 
@@ -460,7 +468,7 @@ static bool refresh_before_draw(patch_handle_t overlay, void **args,
     (void)result;
     if (registry_revision != terraria_mod_settings_revision()) {
         registry_revision = terraria_mod_settings_revision();
-        navigate(page == PAGE_OPTIONS ? PAGE_MODS : page);
+        navigate(page == PAGE_VANILLA ? PAGE_VANILLA : PAGE_MODS);
     }
     modal_ready = input >= 0;
     if (!refresh_category) return false;
@@ -494,7 +502,8 @@ static bool option_text(patch_handle_t entry, void **args,
         text = menu_text("TEFModSettings.Title", "Mod Settings");
     else if (index >= ROW_MOD && index < ROW_FIRST) {
         const terraria_mod_settings_t *mod = terraria_mod_settings_page_at((size_t)(index - ROW_MOD));
-        text = mod ? named_text(mod->title)
+        const char *group = page == PAGE_MODS ? terraria_mod_settings_group_title((size_t)(index - ROW_MOD)) : NULL;
+        text = mod ? named_text(group ? group : mod->title)
             : menu_text("TEFModSettings.Empty", "No compatible mods");
     } else if (provider && index < ROW_PULLDOWN && (size_t)(index - ROW_FIRST) < provider->count)
         text = named_text(provider->settings[index - ROW_FIRST].label);
@@ -520,6 +529,7 @@ static bool button_text(patch_handle_t entry, void **args,
         const terraria_mod_setting_t *row = &provider->settings[i];
         const int current = provider->get(i);
         if (!editable(i)) value = menu_text("TEFModSettings.CustomOnly", "Custom only");
+        else if (!row->step) value = menu_text("TEFModSettings.Confirm", "Confirm");
         else if (row->choices && current >= row->min && current <= row->max)
             value = named_text(row->choices[current - row->min]);
         else {
@@ -541,16 +551,23 @@ static bool open_settings(patch_handle_t entry, void **args,
     if (index < 0) return false;
     if (index == ROW_BACK && page == PAGE_VANILLA) {
         navigate(PAGE_MODS);
-    } else if (index >= ROW_MOD && index < ROW_FIRST && page == PAGE_MODS &&
-               terraria_mod_settings_page_at((size_t)(index - ROW_MOD))) {
-        selected_mod = (size_t)(index - ROW_MOD);
-        navigate(PAGE_OPTIONS);
+    } else if (index >= ROW_MOD && index < ROW_FIRST && (page == PAGE_MODS || page == PAGE_CATEGORIES) &&
+               terraria_mod_settings_visible((size_t)(index - ROW_MOD), parent_mod)) {
+        const size_t slot = (size_t)(index - ROW_MOD);
+        if (page == PAGE_MODS && terraria_mod_settings_group_title(slot)) {
+            parent_mod = slot;
+            navigate(PAGE_CATEGORIES);
+        } else {
+            selected_mod = slot;
+            navigate(PAGE_OPTIONS);
+        }
     } else if (page == PAGE_OPTIONS && provider && index >= ROW_FIRST && index < ROW_PULLDOWN &&
                (size_t)(index - ROW_FIRST) < provider->count) {
         const size_t i = (size_t)(index - ROW_FIRST);
         const terraria_mod_setting_t *row = &provider->settings[i];
         if (!editable(i)) return true;
-        if (!row->choices && input != (int)i) begin_input((int)i);
+        if (!row->step) set_value(i, 0);
+        else if (!row->choices && input != (int)i) begin_input((int)i);
     }
     return true;
 }
