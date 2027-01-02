@@ -3,7 +3,7 @@
     <TargetFramework>net452</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <AssemblyName>TEFKernel.Desktop.ModSettings</AssemblyName>
+    <AssemblyName>TEFKernel.Desktop.Patches</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="HarmonyX" Version="2.16.1" />

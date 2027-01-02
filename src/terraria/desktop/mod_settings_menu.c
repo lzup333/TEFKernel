@@ -11,7 +11,7 @@
 #include "patchlib/struct/string.h"
 #include "patchlib/struct/array.h"
 #include "patchlib/scope.h"
-#include "mod_settings_assembly.h"
+#include "internal/terraria/desktop/managed_patches.h"
 #include "terraria/gui.h"
 
 /* PatchLib GUI 颜色按 RGBA 内存顺序打包；半透明面板沿用原版预乘色。 */
@@ -410,23 +410,8 @@ static void reset_pause(patch_handle_t o, void **args, void *result, const patch
 static bool install_native_entries(patch_handle_t draw_title, patch_handle_t draw_pause) {
     bool ok = false;
     patch_scope {
-        patch_own(assembly_type, patchlib_type_get_type("System.Reflection", "Assembly"));
-        patch_own(byte_type, patchlib_type_get_type("System", "Byte"));
-        if (!assembly_type || !byte_type) break;
-        const char *load_params[] = { "rawAssembly" };
-        patch_own(load, patchlib_type_get_method_by_param_names(assembly_type, "Load", 1, load_params));
-        patch_own(get_type, patchlib_type_get_method_by_param_count(assembly_type, "GetType", 1));
-        if (!load || !get_type) break;
-        patch_own(bytes, patchlib_array_create(sizeof(mod_settings_menu_assembly), byte_type));
-        if (!bytes || !patchlib_array_copy_from_c(bytes, mod_settings_menu_assembly,
-                                                  sizeof(mod_settings_menu_assembly))) break;
-        patch_own(assembly, PATCH_NULL);
-        void *load_args[] = { &bytes };
-        if (!patchlib_method_invoke_args(load, PATCH_NULL, &assembly, load_args) || !assembly) break;
-        patch_own(name, patchlib_string_create("TefKernel.Desktop.PcModSettingsMenu"));
-        patch_own(type, PATCH_NULL);
-        void *type_args[] = { &name };
-        if (!name || !patchlib_method_invoke_args(get_type, assembly, &type, type_args) || !type) break;
+        patch_own(type, tef_desktop_patch_type("TefKernel.Desktop.PcModSettingsMenu"));
+        if (!type) break;
         patch_own(bind, patchlib_type_get_method_by_param_count(type, "BindOpenCallback", 1));
         patch_own(title, patchlib_type_get_method_by_param_count(type, "Title", 1));
         patch_own(pause, patchlib_type_get_method_by_param_count(type, "Pause", 2));

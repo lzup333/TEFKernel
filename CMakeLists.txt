@@ -197,20 +197,20 @@ if (ANDROID)
     )
 else ()
     find_program(DOTNET_EXECUTABLE dotnet REQUIRED NO_CMAKE_FIND_ROOT_PATH)
-    set(PC_MENU_MANAGED "${CMAKE_CURRENT_SOURCE_DIR}/src/terraria/desktop/managed")
-    set(PC_MENU_OUT "${CMAKE_CURRENT_BINARY_DIR}/pc-mod-settings")
-    set(PC_MENU_DLL "${PC_MENU_OUT}/out/TEFKernel.Desktop.ModSettings.dll")
-    set(PC_MENU_HEADER "${PC_MENU_OUT}/mod_settings_assembly.h")
-    add_custom_command(OUTPUT "${PC_MENU_HEADER}"
-        COMMAND "${DOTNET_EXECUTABLE}" build "${PC_MENU_MANAGED}/ModSettingsMenu.csproj"
-            -c Release -o "${PC_MENU_OUT}/out" "-p:BaseIntermediateOutputPath=${PC_MENU_OUT}/obj/"
-        COMMAND "${CMAKE_COMMAND}" "-DINPUT=${PC_MENU_DLL}" "-DOUTPUT=${PC_MENU_HEADER}"
-            -P "${PC_MENU_MANAGED}/embed.cmake"
-        DEPENDS "${PC_MENU_MANAGED}/ModSettingsMenu.csproj"
-            "${PC_MENU_MANAGED}/PcTileAnimation.cs"
-            "${PC_MENU_MANAGED}/PcModSettingsMenu.cs" "${PC_MENU_MANAGED}/embed.cmake"
+    set(PC_PATCHES_MANAGED "${CMAKE_CURRENT_SOURCE_DIR}/src/terraria/desktop/managed")
+    set(PC_PATCHES_OUT "${CMAKE_CURRENT_BINARY_DIR}/pc-managed-patches")
+    set(PC_PATCHES_DLL "${PC_PATCHES_OUT}/out/TEFKernel.Desktop.Patches.dll")
+    set(PC_PATCHES_HEADER "${PC_PATCHES_OUT}/desktop_patches_assembly.h")
+    add_custom_command(OUTPUT "${PC_PATCHES_HEADER}"
+        COMMAND "${DOTNET_EXECUTABLE}" build "${PC_PATCHES_MANAGED}/DesktopPatches.csproj"
+            -c Release -o "${PC_PATCHES_OUT}/out" "-p:BaseIntermediateOutputPath=${PC_PATCHES_OUT}/obj/"
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=${PC_PATCHES_DLL}" "-DOUTPUT=${PC_PATCHES_HEADER}"
+            -P "${PC_PATCHES_MANAGED}/embed.cmake"
+        DEPENDS "${PC_PATCHES_MANAGED}/DesktopPatches.csproj"
+            "${PC_PATCHES_MANAGED}/PcTileAnimation.cs"
+            "${PC_PATCHES_MANAGED}/PcModSettingsMenu.cs" "${PC_PATCHES_MANAGED}/embed.cmake"
         VERBATIM)
-    list(APPEND TERRARIA_SRC "${PC_MENU_HEADER}")
+    list(APPEND TERRARIA_SRC "${PC_PATCHES_HEADER}")
     list(APPEND INTERNAL_SRC
             src/desktop/desktop_runtime_core.c
             src/desktop/desktop_test.c
@@ -219,6 +219,7 @@ else ()
     list(APPEND TERRARIA_SRC
             src/terraria/desktop/texture2d.c
             src/terraria/desktop/mod_settings_menu.c
+            src/terraria/desktop/managed/assembly.c
             src/terraria/desktop/wrapper/keybind_manager.c
             src/terraria/desktop/core/keybind_manager.c
     )
@@ -257,7 +258,7 @@ add_library(tefkernel SHARED
 
 target_link_libraries(tefkernel PRIVATE miniaudio_config)
 if (NOT ANDROID)
-    target_include_directories(tefkernel PRIVATE "${PC_MENU_OUT}")
+    target_include_directories(tefkernel PRIVATE "${PC_PATCHES_OUT}")
 endif ()
 
 # ==================== 平台链接 ====================

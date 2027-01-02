@@ -19,7 +19,7 @@
 #include "patchlib/il2cpp_api.h"
 #else
 #include "patchlib/scope.h"
-#include "mod_settings_assembly.h"
+#include "internal/terraria/desktop/managed_patches.h"
 #endif
 #include "patchlib/struct/list.h"
 #include "patchlib/struct/string.h"
@@ -1685,23 +1685,8 @@ static bool install_tile_draw_patch(void) {
     if (tile_draw_patch)
         return true;
     patch_scope {
-        patch_own(assembly_type, patchlib_type_get_type("System.Reflection", "Assembly"));
-        patch_own(byte_type, patchlib_type_get_type("System", "Byte"));
-        if (!assembly_type || !byte_type) break;
-        const char *load_params[] = { "rawAssembly" };
-        patch_own(load, patchlib_type_get_method_by_param_names(assembly_type, "Load", 1, load_params));
-        patch_own(get_type, patchlib_type_get_method_by_param_count(assembly_type, "GetType", 1));
-        if (!load || !get_type) break;
-        patch_own(bytes, patchlib_array_create(sizeof(mod_settings_menu_assembly), byte_type));
-        if (!bytes || !patchlib_array_copy_from_c(bytes, mod_settings_menu_assembly,
-                                                  sizeof(mod_settings_menu_assembly))) break;
-        patch_own(assembly, PATCH_NULL);
-        void *load_args[] = { &bytes };
-        if (!patchlib_method_invoke_args(load, PATCH_NULL, &assembly, load_args) || !assembly) break;
-        patch_own(name, patchlib_string_create("TefKernel.Desktop.PcTileAnimation"));
-        patch_own(type, PATCH_NULL);
-        void *type_args[] = { &name };
-        if (!name || !patchlib_method_invoke_args(get_type, assembly, &type, type_args) || !type) break;
+        patch_own(type, tef_desktop_patch_type("TefKernel.Desktop.PcTileAnimation"));
+        if (!type) break;
         install_tile_candidates(type);
         patch_own(holder, patchlib_type_get_type("Terraria.GameContent", "TilePaintSystemV2+TileRenderTargetHolder"));
         patch_own(hit, patchlib_type_get_type("Terraria", "HitTile"));
