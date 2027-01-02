@@ -1322,6 +1322,7 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_tile_manager_set_rules);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_set_animation);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_set_interaction_animation);
+    TPF_KERNEL_SYMBOL(terraria_tile_manager_set_loop_start_y);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_set_random_update_callback);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_unregister_tile);
     TPF_KERNEL_SYMBOL(terraria_tile_manager_get_tile);

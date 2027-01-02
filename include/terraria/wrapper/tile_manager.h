@@ -241,6 +241,9 @@ DEFINE_FUNCTION(bool, terraria_tile_manager_set_rules, terraria_tile_handle_t *t
 DEFINE_FUNCTION(bool, terraria_tile_manager_set_animation, terraria_tile_handle_t *tile,
                 int frames, int frame_height, int ticks_per_frame)
 
+/** Android：只在原图格帧纵坐标达到指定像素时循环播放，零为不限制。 */
+DEFINE_FUNCTION(bool, terraria_tile_manager_set_loop_start_y, terraria_tile_handle_t *tile, int start_y)
+
 /** 交互成功后单独播放。容器打开时保持末帧，关闭时倒放。与循环动画互斥。 */
 DEFINE_FUNCTION(bool, terraria_tile_manager_set_interaction_animation, terraria_tile_handle_t *tile,
                 int frames, int frame_height, int ticks_per_frame)

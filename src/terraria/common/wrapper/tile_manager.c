@@ -109,6 +109,8 @@ static void resize_all_type_tile_arrays(patch_handle_t target_type,
 static void tile_geometry(const terraria_tile_handle_t *tile, int *w, int *h);
 static bool tile_has_geometry(const terraria_tile_handle_t *tile);
 static bool tile_is_multitile(const terraria_tile_handle_t *tile);
+static void tile_origin_of(const terraria_tile_handle_t *tile, int x, int y,
+                           short fx, short fy, int *out_x, int *out_y);
 static void apply_tile_object_geometry(patch_handle_t cls, patch_handle_t obj,
                                        const terraria_tile_handle_t *tile);
 static void tile_resize_impl(int total);
@@ -1626,6 +1628,7 @@ typedef struct tile_playback {
 static patch_handle_t g_f_player_chest = PATCH_NULL;
 
 typedef struct tile_animation_entry {
+    int loop_start_y;
     bool interaction;
     tile_playback *playing;
     terraria_tile_handle_t *tile;
@@ -1860,6 +1863,10 @@ static void tile_animation_draw_postfix(patch_handle_t self, void **args, void *
     for (tile_animation_entry *entry = g_tile_animations; entry; entry = entry->next) {
         if (entry->tile->runtime_id == type) {
             int frame = entry->frame;
+            if (entry->loop_start_y > 0) {
+                const int16_t *frame_y = args[5] ? *(int16_t **)args[5] : NULL;
+                if (!frame_y || *frame_y < entry->loop_start_y) return;
+            }
             if (entry->interaction) {
                 int w, h, x = *(int *)args[0], y = *(int *)args[1];
                 tile_geometry(entry->tile, &w, &h);
@@ -1960,12 +1967,29 @@ bool terraria_tile_manager_set_animation(terraria_tile_handle_t *tile, int frame
     }
     clear_playback(*link);
     (*link)->interaction = false;
+    (*link)->loop_start_y = 0;
     (*link)->frames = frames;
     (*link)->frame_height = frame_height;
     (*link)->ticks_per_frame = ticks_per_frame;
     (*link)->frame = 0;
     (*link)->ticks = 0;
     return true;
+}
+
+bool terraria_tile_manager_set_loop_start_y(terraria_tile_handle_t *tile, int start_y) {
+#if defined(__ANDROID__)
+    if (!tile || start_y < 0 || start_y > INT16_MAX) return false;
+    for (tile_animation_entry *entry = g_tile_animations; entry; entry = entry->next) {
+        if (entry->tile == tile && !entry->interaction) {
+            entry->loop_start_y = start_y;
+            return true;
+        }
+    }
+#else
+    (void)tile;
+    (void)start_y;
+#endif
+    return false;
 }
 
 bool terraria_tile_manager_set_interaction_animation(terraria_tile_handle_t *tile, int frames,
@@ -3131,7 +3155,8 @@ static bool kill_tile_get_item_drops_prefix(patch_handle_t this, void **args,
         return false;
     }
     unsigned short type = 0;
-    if (!read_tile_from_arg(args[2], &type, NULL, NULL, NULL)) {
+    short fx = 0, fy = 0;
+    if (!read_tile_from_arg(args[2], &type, NULL, &fx, &fy)) {
         return false;
     }
     terraria_tile_handle_t *h = terraria_tile_manager_get_tile((int)type);
@@ -3146,9 +3171,14 @@ static bool kill_tile_get_item_drops_prefix(patch_handle_t this, void **args,
 
     /* on_drop 返回 nil 表示“本次不接管”，要回落到静态 drop 配置；
      * 显式 return false 才表示“本次不掉落”（Lua 包装里已经把它转成 handled=true）。 */
-    const bool drop_handled = h->tile_ops.get_drop
+    /* 通用2x2在剩余图格重算结构时由左上格掉落，点击其他格时跳过该格的掉落。 */
+    int ox = x, oy = y;
+    if (h->object_style == TERRARIA_TILE_OBJECT_STYLE_2X2)
+        tile_origin_of(h, x, y, fx, fy, &ox, &oy);
+    const bool secondary_cell = ox != x || oy != y;
+    const bool drop_handled = secondary_cell || (h->tile_ops.get_drop
             ? h->tile_ops.get_drop(h, x, y, &item_id, &stack)
-            : false;
+            : false);
     if (!drop_handled) {
         if (h->drop_item_id > 0) {
             item_id = h->drop_item_id;
