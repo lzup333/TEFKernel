@@ -1217,6 +1217,48 @@ typedef struct tooltip_entry {
 static tooltip_entry *tooltip_callbacks;
 static patch_hook_id_t tooltip_hook = PATCH_HOOK_INVALID_ID;
 
+// 通用提供者可以追加多行，追加函数仅在本次回调期间有效。
+static terraria_item_tooltip_provider_fn tooltip_provider;
+
+static void append_tooltip_line(void *context, const char *line) {
+    void **args = context;
+    if (!line || !*line) return;
+#ifdef __ANDROID__
+    if (!args[5] || !args[6] || !args[7] || !args[8]) return;
+    int *lines = *(int **)args[5];
+    patch_handle_t text = *(patch_handle_t *)args[6];
+    patch_handle_t prefix = *(patch_handle_t *)args[7];
+    patch_handle_t bad = *(patch_handle_t *)args[8];
+#else
+    if (!args[3] || !args[4] || !args[5]) return;
+    int *lines = *(int **)args[3];
+    patch_handle_t text = *(patch_handle_t *)args[4];
+    patch_handle_t colors = *(patch_handle_t *)args[5];
+#endif
+    if (!lines || *lines < 0 || !text || (size_t)*lines >= patchlib_array_length(text)) return;
+    size_t index = (size_t)*lines;
+#ifdef __ANDROID__
+    if (!prefix || !bad || index >= patchlib_array_length(prefix) ||
+        index >= patchlib_array_length(bad)) return;
+#else
+    if (!colors || index >= patchlib_array_length(colors)) return;
+#endif
+    patch_handle_t value = patchlib_string_create(line);
+    if (!value) return;
+    if (patchlib_array_set(text, index, &value)) {
+#ifdef __ANDROID__
+        bool no = false;
+        patchlib_array_set(prefix, index, &no);
+        patchlib_array_set(bad, index, &no);
+#else
+        uint8_t color[] = {255, 255, 255, 255};
+        patchlib_array_set(colors, index, color);
+#endif
+        ++*lines;
+    }
+    patchlib_free(value);
+}
+
 static void item_tooltip_postfix(patch_handle_t self, void **args, void *result,
                                 const patch_method_signature_t *signature) {
     (void)self;
@@ -1229,51 +1271,14 @@ static void item_tooltip_postfix(patch_handle_t self, void **args, void *result,
     patchlib_field_get_value(f_type, item, &type);
     for (tooltip_entry *entry = tooltip_callbacks; entry; entry = entry->next) {
         if (entry->item->runtime_id != type) continue;
-#ifdef __ANDROID__
-        if (!args[5] || !args[6] || !args[7] || !args[8]) return;
-        int *lines = *(int **)args[5];
-        patch_handle_t text = *(patch_handle_t *)args[6];
-        patch_handle_t prefix = *(patch_handle_t *)args[7];
-        patch_handle_t bad = *(patch_handle_t *)args[8];
-#else
-        if (!args[3] || !args[4] || !args[5]) return;
-        int *lines = *(int **)args[3];
-        patch_handle_t text = *(patch_handle_t *)args[4];
-        patch_handle_t colors = *(patch_handle_t *)args[5];
-#endif
-        if (!lines || *lines < 0 || !text || (size_t)*lines >= patchlib_array_length(text)) return;
-        size_t index = (size_t)*lines;
-#ifdef __ANDROID__
-        if (!prefix || !bad || index >= patchlib_array_length(prefix) ||
-            index >= patchlib_array_length(bad)) return;
-#else
-        if (!colors || index >= patchlib_array_length(colors)) return;
-#endif
-        const char *line = entry->callback(item);
-        if (!line || !*line) return;
-        patch_handle_t value = patchlib_string_create(line);
-        if (!value) return;
-        if (patchlib_array_set(text, index, &value)) {
-#ifdef __ANDROID__
-            bool no = false;
-            patchlib_array_set(prefix, index, &no);
-            patchlib_array_set(bad, index, &no);
-#else
-            uint8_t color[] = {255, 255, 255, 255};
-            patchlib_array_set(colors, index, color);
-#endif
-            ++*lines;
-        }
-        patchlib_free(value);
-        return;
+        append_tooltip_line(args, entry->callback(item));
+        break;
     }
+    if (tooltip_provider && type > 0)
+        tooltip_provider(item, append_tooltip_line, args);
 }
 
-bool terraria_item_manager_set_tooltip_callback(terraria_item_handle_t *item,
-                                                terraria_item_tooltip_fn callback) {
-    if (!item || !callback) return false;
-    for (tooltip_entry *entry = tooltip_callbacks; entry; entry = entry->next)
-        if (entry->item == item) return false;
+static bool ensure_tooltip_hook(void) {
     if (tooltip_hook == PATCH_HOOK_INVALID_ID) {
         patch_handle_t cls = patchlib_type_get_type("Terraria", "Main");
 #ifdef __ANDROID__
@@ -1288,6 +1293,22 @@ bool terraria_item_manager_set_tooltip_callback(terraria_item_handle_t *item,
         patchlib_free(cls);
         if (tooltip_hook == PATCH_HOOK_INVALID_ID) return false;
     }
+    return true;
+}
+
+bool terraria_item_manager_set_tooltip_provider(terraria_item_tooltip_provider_fn provider) {
+    if (provider && (!ensure_tooltip_hook() || (tooltip_provider && tooltip_provider != provider)))
+        return false;
+    tooltip_provider = provider;
+    return true;
+}
+
+bool terraria_item_manager_set_tooltip_callback(terraria_item_handle_t *item,
+                                                terraria_item_tooltip_fn callback) {
+    if (!item || !callback) return false;
+    for (tooltip_entry *entry = tooltip_callbacks; entry; entry = entry->next)
+        if (entry->item == item) return false;
+    if (!ensure_tooltip_hook()) return false;
     tooltip_entry *entry = malloc(sizeof(*entry));
     if (!entry) return false;
     *entry = (tooltip_entry){item, callback, tooltip_callbacks};
@@ -3276,6 +3297,7 @@ void terraria_item_manager_init() {
             patchlib_type_get_method_by_param_count(item_class, "SetDefaults", 2);
 
     patchlib_install_prepost_hook(set_defaults, NULL, set_defaults_postfix);
+    tef_item_instance_data_install(item_class, set_defaults);
     install_equip_effect_hooks(item_class);
     install_wing_stats_hook();
 
@@ -3297,7 +3319,6 @@ void terraria_item_manager_init() {
 
     /* 自定义物品的 can_use：Player.ItemCheck_CheckCanUse_Inner(Item, bool) */
     {
-    tef_item_instance_data_install(item_class, set_defaults);
         patch_handle_t t_player = patchlib_type_get_type("Terraria", "Player");
         if (patchlib_is_valid(t_player)) {
             patch_handle_t m_can_use = patchlib_type_get_method_by_param_count(
@@ -3507,6 +3528,7 @@ void terraria_item_manager_destroy() {
         patchlib_uninstall_hook(tooltip_hook);
         tooltip_hook = PATCH_HOOK_INVALID_ID;
     }
+    tooltip_provider = NULL;
     while (tooltip_callbacks) {
         tooltip_entry *entry = tooltip_callbacks;
         tooltip_callbacks = entry->next;

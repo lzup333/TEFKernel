@@ -200,6 +200,13 @@ DEFINE_FUNCTION(bool, terraria_item_manager_set_bag_callback,
                 terraria_item_handle_t *item, terraria_item_bag_fn callback)
 /* 每次显示提示时返回附加文字，空指针表示不添加。 */
 typedef const char *(*terraria_item_tooltip_fn)(patch_handle_t item);
+typedef void (*terraria_item_tooltip_append_fn)(void *context, const char *line);
+typedef void (*terraria_item_tooltip_provider_fn)(patch_handle_t item,
+    terraria_item_tooltip_append_fn append, void *context);
+// 提供者可为任意物品追加临时说明。传 NULL 注销。
+DEFINE_FUNCTION(bool, terraria_item_manager_set_tooltip_provider,
+    terraria_item_tooltip_provider_fn provider);
+
 DEFINE_FUNCTION(bool, terraria_item_manager_set_tooltip_callback,
                 terraria_item_handle_t *item, terraria_item_tooltip_fn callback)
 DEFINE_FUNCTION(bool, terraria_item_manager_set_pickup_callback,

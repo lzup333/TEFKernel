@@ -1230,6 +1230,7 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_stack_callback);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_pickup_callback);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_tooltip_callback);
+    TPF_KERNEL_SYMBOL(terraria_item_manager_set_tooltip_provider);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_bag_callback);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_events);
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_shoot_stats_callback);
