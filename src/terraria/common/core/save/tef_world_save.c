@@ -21,7 +21,9 @@
  *******************************************************************************/
 
 #include "internal/terraria/core/save/tef_world_save.h"
+#include "internal/terraria/core/item_instance_data.h"
 
+#include <stdlib.h>
 #include <stdio.h>
 
 #include "internal/log.h"
@@ -34,6 +36,7 @@
 #include "patchlib/field.h"
 #include "patchlib/method.h"
 #include "patchlib/struct/array.h"
+#include <string.h>
 
 /* ================================================================
  * 写入
@@ -73,6 +76,63 @@ bool tef_world_save_current_revision(uint32_t *revision) {
     return ok;
 }
 
+static void write_vanilla_chest_data(tef_save_wbuf_t *seg) {
+  const size_t arr = tef_save_wb_begin_array(seg, TEF_SAVE_CHESTS_VANILLA_DATA_ARRAY);
+  const tef_save_game_handles_t *h = tef_save_game_handles();
+  patch_handle_t chest_type = patchlib_type_get_type("Terraria", "Chest");
+  patch_handle_t field_x = patchlib_type_get_field(chest_type, "x");
+  patch_handle_t field_y = patchlib_type_get_field(chest_type, "y");
+  patch_handle_t chests = PATCH_NULL;
+  if (patchlib_is_valid(h->f_main_chest) && patchlib_is_valid(h->f_chest_item)
+      && patchlib_is_valid(field_x) && patchlib_is_valid(field_y))
+    patchlib_field_get_value(h->f_main_chest, PATCH_NULL, &chests);
+  const int base = terraria_item_id_get_count();
+  const size_t count = patchlib_is_valid(chests) ? patchlib_array_length(chests) : 0;
+  for (size_t ci = 0; ci < count; ++ci) {
+    patch_handle_t chest = PATCH_NULL, items = PATCH_NULL;
+    if (!patchlib_array_at(chests, ci, &chest) || !patchlib_is_valid(chest)) continue;
+    patchlib_field_get_value(h->f_chest_item, chest, &items);
+    if (patchlib_is_valid(items) && patchlib_array_element_size(items) == 6) {
+      int x = -1, y = -1;
+      patchlib_field_get_value(field_x, chest, &x);
+      patchlib_field_get_value(field_y, chest, &y);
+      const size_t slots = x >= 0 && y >= 0 ? patchlib_array_length(items) : 0;
+      for (size_t slot = 0; slot < slots; ++slot) {
+        int16_t cell[3];
+        if (!patchlib_array_at(items, slot, cell) || cell[0] <= 0 || cell[0] >= base || cell[1] != 1) continue;
+        size_t size;
+        unsigned char *data = tef_instance_snapshot(chest, (int)slot, cell[0], 0, &size);
+        if (size && !data) seg->ok = false;
+        if (!data) continue;
+        const size_t e = tef_save_wb_begin_elem(seg);
+        tef_save_wb_tlv_u32(seg, TEF_SAVE_CHEST_X, (uint32_t)x);
+        tef_save_wb_tlv_u32(seg, TEF_SAVE_CHEST_Y, (uint32_t)y);
+        tef_save_wb_tlv_u32(seg, TEF_SAVE_CHEST_SLOT, (uint32_t)slot);
+        tef_save_wb_tlv_u32(seg, TEF_SAVE_CHEST_ORIGINAL_ID, (uint32_t)cell[0]);
+        tef_save_wb_tlv_u8(seg, TEF_SAVE_CHEST_PREFIX, (uint8_t)cell[2]);
+        if ((uint8_t)cell[2] >= terraria_prefix_id_get_count()) {
+          const terraria_prefix_handle_t *prefix = terraria_prefix_manager_get_prefix((uint8_t)cell[2]);
+          if (prefix) {
+            tef_save_wb_tlv_str(seg, TEF_SAVE_CHEST_PREFIX_LOADER, prefix->parent_modloader_id ? prefix->parent_modloader_id : "");
+            tef_save_wb_tlv_str(seg, TEF_SAVE_CHEST_PREFIX_MOD, prefix->parent_id ? prefix->parent_id : "");
+            tef_save_wb_tlv_str(seg, TEF_SAVE_CHEST_PREFIX_NAME, prefix->internal_name ? prefix->internal_name : "");
+          }
+        }
+        tef_save_wb_tlv_blob(seg, TEF_SAVE_CHEST_INSTANCE_DATA, data, (uint32_t)size);
+        free(data);
+        tef_save_wb_end(seg, e);
+      }
+    }
+    patchlib_free(items);
+    patchlib_free(chest);
+  }
+  patchlib_free(chests);
+  patchlib_free(field_x);
+  patchlib_free(field_y);
+  patchlib_free(chest_type);
+  tef_save_wb_end_array(seg, arr);
+}
+
 static void write_chests_seg(tef_save_wbuf_t *seg) {
   const size_t arr = tef_save_wb_begin_array(seg, TEF_SAVE_CHESTS_ARRAY);
 
@@ -104,17 +164,27 @@ static void write_chests_seg(tef_save_wbuf_t *seg) {
       if (max_items > 0 && (size_t)max_items < lim) lim = (size_t)max_items;
 
       for (size_t si = 0; si < lim; ++si) {
+        int type = 0, stack = 0;
+        unsigned char prefix = 0;
+#if defined(__ANDROID__)
+        int16_t cell[3];
+        if (patchlib_array_element_size(items) != sizeof cell || !patchlib_array_at(items, si, cell)) continue;
+        type = cell[0];
+        stack = cell[1];
+        prefix = (uint8_t)cell[2];
+        if (stack <= 0 || type <= 0) continue;
+        patch_handle_t item = PATCH_NULL;
+#else
         patch_handle_t item = tef_save_container_get_item(items, si, true);
         if (!patchlib_is_valid(item)) continue;
 
-        int type = 0, stack = 0;
         patchlib_field_get_value(h->ops.f_type,  item, &type);
         patchlib_field_get_value(h->ops.f_stack, item, &stack);
         if (stack <= 0 || type <= 0) { patchlib_free(item); continue; }   /* 空槽跳过 */
 
-        unsigned char prefix = 0;
         if (patchlib_is_valid(h->ops.f_item_prefix))
           patchlib_field_get_value(h->ops.f_item_prefix, item, &prefix);
+#endif
 
         /* 过滤：
          *   - 自定义物品（type >= base）：无论有无前缀都存；
@@ -172,6 +242,13 @@ static void write_chests_seg(tef_save_wbuf_t *seg) {
         tef_save_wb_tlv_str(seg, TEF_SAVE_CHEST_PREFIX_LOADER, p_loader);
         tef_save_wb_tlv_str(seg, TEF_SAVE_CHEST_PREFIX_MOD,    p_mod);
         tef_save_wb_tlv_str(seg, TEF_SAVE_CHEST_PREFIX_NAME,   p_name);
+        if (is_custom_item) {
+          size_t data_size;
+          unsigned char *data = tef_instance_snapshot(chest, (int)si, type, 0, &data_size);
+          if (data_size && !data) seg->ok = false;
+          if (data) tef_save_wb_tlv_blob(seg, TEF_SAVE_CHEST_INSTANCE_DATA, data, (uint32_t)data_size);
+          free(data);
+        }
         tef_save_wb_end(seg, e);
 
         patchlib_free(item);
@@ -198,6 +275,7 @@ static void save_world_chests(void) {
   tef_save_wbuf_t npcs   = { .ok = true };
 
   write_chests_seg(&chests);
+  write_vanilla_chest_data(&chests);
   tef_tile_save_write_seg(&tiles);
 
   tef_npc_save_write_seg(&npcs);
@@ -283,7 +361,8 @@ static void apply_world_item(patch_handle_t chests, const uint32_t ci, const uin
                              const uint32_t original_id,
                              const char *loader, const char *mod, const char *name,
                              const uint32_t stack, const uint8_t prefix,
-                             const char *p_loader, const char *p_mod, const char *p_name) {
+                             const char *p_loader, const char *p_mod, const char *p_name,
+                             const void *data, uint32_t data_size) {
   const tef_save_game_handles_t *h = tef_save_game_handles();
   if (ci >= patchlib_array_length(chests)) return;
   patch_handle_t chest = PATCH_NULL;
@@ -305,10 +384,88 @@ static void apply_world_item(patch_handle_t chests, const uint32_t ci, const uin
   }
 
   const int final_prefix = resolve_prefix(prefix, p_loader, p_mod, p_name);
+#if defined(__ANDROID__)
+  /* PE箱格就是6字节的ChestItem，附件属于箱格，不依赖展开出的临时Item。 */
+  if (type <= INT16_MAX && stack > 0 && stack <= INT16_MAX &&
+      patchlib_array_element_size(items) == 6) {
+    int16_t cell[3] = { (int16_t)type, (int16_t)stack, (uint8_t)final_prefix };
+    int16_t actual[3];
+    if (patchlib_array_set(items, slot, cell) && patchlib_array_at(items, slot, actual) &&
+        memcmp(cell, actual, sizeof cell) == 0 && type >= terraria_item_id_get_count())
+      tef_chest_slot_data_set(chest, (int)slot, type, data, data_size);
+  }
+#else
   tef_save_container_set_custom(items, slot, true, type, (int) stack, final_prefix, 0);
+  if (type >= terraria_item_id_get_count()) {
+    patch_handle_t item = tef_save_container_get_item(items, slot, true);
+    if (patchlib_is_valid(item)) {
+      int actual_type = 0;
+      patchlib_field_get_value(h->ops.f_type, item, &actual_type);
+      if (actual_type == type) tef_chest_slot_data_set(chest, (int)slot, type, data, data_size);
+      patchlib_free(item);
+    }
+  }
+#endif
 
   patchlib_free(items);
   patchlib_free(chest);
+}
+
+static void load_vanilla_chest_data(const tef_save_tlv_t *array, patch_handle_t chests) {
+  tef_save_rd_t elems;
+  uint32_t count;
+  if (!tef_save_rd_array_begin(array, &elems, &count)) return;
+  const tef_save_game_handles_t *h = tef_save_game_handles();
+  patch_handle_t chest_type = patchlib_type_get_type("Terraria", "Chest");
+  patch_handle_t find = patchlib_type_get_method_by_param_count(chest_type, "FindChest", 2);
+  const int base = terraria_item_id_get_count();
+  for (uint32_t i = 0; patchlib_is_valid(find) && i < count; ++i) {
+    tef_save_tlv_t obj, field;
+    if (!tef_save_rd_next(&elems, &obj)) break;
+    if (obj.type != TEF_SAVE_T_OBJECT) continue;
+    tef_save_rd_t object;
+    tef_save_rd_enter(&obj, &object);
+    uint32_t x = UINT32_MAX, y = UINT32_MAX, slot = UINT32_MAX, type = 0, size = 0;
+    uint8_t prefix = 0;
+    const void *data = NULL;
+    const char *prefix_loader = NULL, *prefix_mod = NULL, *prefix_name = NULL;
+    while (tef_save_rd_next(&object, &field)) {
+      switch (field.tag) {
+        case TEF_SAVE_CHEST_X: x = tef_save_rd_u32(&field); break;
+        case TEF_SAVE_CHEST_Y: y = tef_save_rd_u32(&field); break;
+        case TEF_SAVE_CHEST_SLOT: slot = tef_save_rd_u32(&field); break;
+        case TEF_SAVE_CHEST_ORIGINAL_ID: type = tef_save_rd_u32(&field); break;
+        case TEF_SAVE_CHEST_PREFIX: prefix = tef_save_rd_u8(&field); break;
+        case TEF_SAVE_CHEST_PREFIX_LOADER: prefix_loader = tef_save_rd_str(&field); break;
+        case TEF_SAVE_CHEST_PREFIX_MOD: prefix_mod = tef_save_rd_str(&field); break;
+        case TEF_SAVE_CHEST_PREFIX_NAME: prefix_name = tef_save_rd_str(&field); break;
+        case TEF_SAVE_CHEST_INSTANCE_DATA:
+          if (field.type == TEF_SAVE_T_BLOB) data = tef_save_rd_blob(&field, &size);
+          break;
+        default: break;
+      }
+    }
+    if (base <= 0 || x > UINT16_MAX || y > UINT16_MAX || slot > UINT16_MAX
+        || type == 0 || type >= (uint32_t)base || !data || !size || size > TEF_ITEM_INSTANCE_DATA_MAX) continue;
+    int cx = (int)x, cy = (int)y, ci = -1;
+    void *args[] = { &cx, &cy };
+    if (!patchlib_method_invoke_args(find, PATCH_NULL, &ci, args) || ci < 0
+        || (size_t)ci >= patchlib_array_length(chests)) continue;
+    patch_handle_t chest = PATCH_NULL, items = PATCH_NULL;
+    if (!patchlib_array_at(chests, (size_t)ci, &chest) || !patchlib_is_valid(chest)) continue;
+    patchlib_field_get_value(h->f_chest_item, chest, &items);
+    int16_t cell[3];
+    const int expected_prefix = resolve_prefix(prefix, prefix_loader, prefix_mod, prefix_name);
+    /* 通过世界坐标重新定位箱子；只恢复原版档中已存在且吻合的物品。 */
+    if (patchlib_is_valid(items) && patchlib_array_element_size(items) == 6 && slot < patchlib_array_length(items)
+        && patchlib_array_at(items, slot, cell) && cell[0] == (int)type && cell[1] == 1
+        && (uint8_t)cell[2] == expected_prefix)
+      tef_chest_slot_data_set(chest, (int)slot, (int)type, data, size);
+    patchlib_free(items);
+    patchlib_free(chest);
+  }
+  patchlib_free(find);
+  patchlib_free(chest_type);
 }
 
 static void load_chests_seg(tef_save_rd_t *seg) {
@@ -317,6 +474,13 @@ static void load_chests_seg(tef_save_rd_t *seg) {
 
   tef_save_tlv_t t;
   while (tef_save_rd_next(seg, &t)) {
+    if (t.tag == TEF_SAVE_CHESTS_VANILLA_DATA_ARRAY) {
+      patch_handle_t chests = PATCH_NULL;
+      patchlib_field_get_value(h->f_main_chest, PATCH_NULL, &chests);
+      if (patchlib_is_valid(chests)) load_vanilla_chest_data(&t, chests);
+      patchlib_free(chests);
+      continue;
+    }
     if (t.tag != TEF_SAVE_CHESTS_ARRAY) continue;
     tef_save_rd_t elems; uint32_t count;
     if (!tef_save_rd_array_begin(&t, &elems, &count)) continue;
@@ -332,6 +496,8 @@ static void load_chests_seg(tef_save_rd_t *seg) {
 
       tef_save_rd_t os; tef_save_rd_enter(&obj, &os);
       uint32_t ci = 0, slot = 0, stack = 0, original_id = 0;
+      uint32_t data_size = 0;
+      const void *data = NULL;
       uint8_t prefix = 0;
       const char *loader = NULL, *mod = NULL, *name = NULL;
       const char *p_loader = NULL, *p_mod = NULL, *p_name = NULL;
@@ -350,12 +516,15 @@ static void load_chests_seg(tef_save_rd_t *seg) {
           case TEF_SAVE_CHEST_PREFIX_LOADER:   p_loader    = tef_save_rd_str(&f); break;
           case TEF_SAVE_CHEST_PREFIX_MOD:      p_mod       = tef_save_rd_str(&f); break;
           case TEF_SAVE_CHEST_PREFIX_NAME:     p_name      = tef_save_rd_str(&f); break;
+          case TEF_SAVE_CHEST_INSTANCE_DATA:
+            if (f.type == TEF_SAVE_T_BLOB) data = tef_save_rd_blob(&f, &data_size);
+            break;
           default: break;
         }
       }
       if (stack > 0)
         apply_world_item(chests, ci, slot, original_id, loader, mod, name,
-                         stack, prefix, p_loader, p_mod, p_name);
+                         stack, prefix, p_loader, p_mod, p_name, data, data_size);
     }
     patchlib_free(chests);
   }

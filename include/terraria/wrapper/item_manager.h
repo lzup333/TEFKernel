@@ -43,6 +43,18 @@ extern "C" {
 
 typedef struct terraria_item_handle_t terraria_item_handle_t;
 
+/* PE 自定义物品实例的伴生数据。读取传 NULL 查询长度，否则复制到调用方缓冲区；size 为 0 时清空。 */
+enum { TEF_ITEM_INSTANCE_DATA_MAX = 1024 * 1024 };
+DEFINE_FUNCTION(size_t, terraria_item_instance_data_limit, void)
+DEFINE_FUNCTION(bool, terraria_item_instance_data_available, void)
+DEFINE_FUNCTION(size_t, terraria_item_instance_data_read, patch_handle_t item, void *data, size_t capacity)
+DEFINE_FUNCTION(bool, terraria_item_instance_data_write, patch_handle_t item, const void *data, size_t size)
+DEFINE_FUNCTION(size_t, terraria_vanilla_item_instance_data_read, patch_handle_t item, void *data, size_t capacity)
+DEFINE_FUNCTION(bool, terraria_vanilla_item_instance_data_write, patch_handle_t item, const void *data, size_t size)
+DEFINE_FUNCTION(bool, terraria_chest_slot_copy_instance_data, patch_handle_t source, patch_handle_t destination, int slot)
+DEFINE_FUNCTION(size_t, terraria_chest_slot_read_instance_data, patch_handle_t chest, int slot, void *data, size_t capacity)
+DEFINE_FUNCTION(bool, terraria_chest_slot_write_instance_data, patch_handle_t chest, int slot, const void *data, size_t size)
+
 typedef struct terraria_item_ops_t {
     /**
      * @brief 最早初始化，用于注册回调等前置操作

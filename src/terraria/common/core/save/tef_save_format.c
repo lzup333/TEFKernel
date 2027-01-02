@@ -27,6 +27,9 @@
 
 #include "internal/log.h"
 
+/* 读写沿用同一上限，避免覆盖成下次无法读取的伴生存档。 */
+enum { TEF_SAVE_FILE_LIMIT = 64 * 1024 * 1024 };
+
 uint8_t  tef_save_rd_u8 (const tef_save_tlv_t *t) { uint8_t v;  __builtin_memcpy(&v, t->val, 1); return v; }
 uint16_t tef_save_rd_u16(const tef_save_tlv_t *t) { uint16_t v; __builtin_memcpy(&v, t->val, 2); return v; }
 uint32_t tef_save_rd_u32(const tef_save_tlv_t *t) { uint32_t v; __builtin_memcpy(&v, t->val, 4); return v; }
@@ -85,6 +88,11 @@ void tef_save_wb_free(tef_save_wbuf_t *b) {
 
 static void wb_reserve(tef_save_wbuf_t *b, const size_t extra) {
   if (!b->ok) return;
+  if (b->len > TEF_SAVE_FILE_LIMIT || extra > TEF_SAVE_FILE_LIMIT - b->len) {
+    b->ok = false;
+    TEKLOG_ERROR("Companion save segment exceeds 64 MiB");
+    return;
+  }
   if (b->len + extra <= b->cap) return;
   size_t cap = b->cap ? b->cap : 256;
   while (cap < b->len + extra) cap <<= 1;
@@ -205,7 +213,7 @@ bool tef_save_file_open(const char *path, tef_save_file_t *out) {
 
   if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return false; }
   const long sz = ftell(fp);
-  if (sz < (long)TEF_SAVE_HEADER_SIZE || sz > 64L * 1024 * 1024 ||
+  if (sz < (long)TEF_SAVE_HEADER_SIZE || sz > TEF_SAVE_FILE_LIMIT ||
       fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); return false; }
 
   uint8_t *buf = malloc((size_t)sz + 1);
@@ -262,7 +270,13 @@ bool tef_save_file_write(const char *final_path, const uint32_t kind,
   if (n < 0 || n > (int)TEF_SAVE_MAX_SEGS) return false;
 
   size_t total = TEF_SAVE_HEADER_SIZE + (size_t)n * TEF_SAVE_SEG_ENTRY_SIZE;
-  for (int i = 0; i < n; ++i) total += 4u + segs[i].len;
+  for (int i = 0; i < n; ++i) {
+    if (total + 4 > TEF_SAVE_FILE_LIMIT || segs[i].len > TEF_SAVE_FILE_LIMIT - total - 4) {
+      TEKLOG_ERROR("Companion save exceeds 64 MiB, keeping previous file");
+      return false;
+    }
+    total += 4u + segs[i].len;
+  }
 
   uint8_t *buf = malloc(total);
   if (!buf) return false;

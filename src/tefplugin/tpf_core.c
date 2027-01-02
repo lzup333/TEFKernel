@@ -1063,6 +1063,7 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_net_send_tile_action);
     TPF_KERNEL_SYMBOL(terraria_net_send_tile_square);
     TPF_KERNEL_SYMBOL(terraria_net_send_mod_message);
+    TPF_KERNEL_SYMBOL(terraria_net_reply_mod_message);
     TPF_KERNEL_SYMBOL(terraria_main_is_server);
     TPF_KERNEL_SYMBOL(terraria_net_set_mod_message_handler);
 
@@ -1206,6 +1207,15 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_item_manager_unregister_item);
     TPF_KERNEL_SYMBOL(terraria_item_manager_get_item);
     TPF_KERNEL_SYMBOL(terraria_item_manager_get_items);
+    TPF_KERNEL_SYMBOL(terraria_item_instance_data_limit);
+    TPF_KERNEL_SYMBOL(terraria_item_instance_data_available);
+    TPF_KERNEL_SYMBOL(terraria_item_instance_data_read);
+    TPF_KERNEL_SYMBOL(terraria_item_instance_data_write);
+    TPF_KERNEL_SYMBOL(terraria_vanilla_item_instance_data_read);
+    TPF_KERNEL_SYMBOL(terraria_vanilla_item_instance_data_write);
+    TPF_KERNEL_SYMBOL(terraria_chest_slot_copy_instance_data);
+    TPF_KERNEL_SYMBOL(terraria_chest_slot_read_instance_data);
+    TPF_KERNEL_SYMBOL(terraria_chest_slot_write_instance_data);
     /* 可重铸类别（Mod 主动声明；不声明即不可重铸） */
     TPF_KERNEL_SYMBOL(terraria_item_manager_set_prefix_class);
     TPF_KERNEL_SYMBOL(terraria_item_manager_apply_prefix_classes);

@@ -146,6 +146,7 @@ set(TERRARIA_SRC
         src/terraria/common/asset.c
         src/terraria/common/wrapper/item_manager.c
         src/terraria/common/core/item_manager.c
+        src/terraria/common/core/item_instance_data.c
         src/terraria/common/core/content_api.c
         src/terraria/common/wrapper/content_defaults.c
         src/terraria/common/wrapper/projectile_manager.c
@@ -181,6 +182,10 @@ set(TEFPACKAGE_SRC
 )
 
 if (ANDROID)
+    list(APPEND TERRARIA_SRC
+            src/terraria/android/chest_instance_net.c
+            src/terraria/android/item_drop_net.c
+    )
     list(APPEND INTERNAL_SRC
             src/android/android_runtime_core.c
             src/android/cpcall.c

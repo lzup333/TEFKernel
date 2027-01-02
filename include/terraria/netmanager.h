@@ -33,8 +33,12 @@
 #define TEFKERNEL_NETMANAGER_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 #include "../tef_api.h"
+
+/* 逻辑消息为实例数据预留封装空间，物理分片由内核处理。 */
+enum { TEF_NET_MESSAGE_MAX = 2 * 1024 * 1024 };
 
 /**
  * @brief 发送一次图格操作请求（原版 MessageID 17，客户端 -> 服务端）
@@ -77,5 +81,9 @@ DEFINE_FUNCTION(void, terraria_net_set_mod_message_handler, terraria_net_mod_mes
  */
 DEFINE_FUNCTION(void, terraria_net_send_mod_message,
                 const char *mod_id, const char *channel, const void *data, int len)
+
+/* PE 服务端向单个已连接的客户端发送 Mod 消息。 */
+DEFINE_FUNCTION(bool, terraria_net_reply_mod_message,
+                int player, const char *mod_id, const char *channel, const void *data, int len)
 
 #endif //TEFKERNEL_NETMANAGER_H

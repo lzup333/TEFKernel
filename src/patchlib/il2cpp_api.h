@@ -843,6 +843,8 @@ DEFINE_IL2CPP_API(bool, il2cpp_type_is_byref, const void* type)
  * @return 句柄，失败返回 NULL
  */
 DEFINE_IL2CPP_API(void*, il2cpp_gchandle_new, void* object, bool pinned)
+DEFINE_IL2CPP_API(void*, il2cpp_gchandle_new_weakref, void* object, bool track_resurrection)
+DEFINE_IL2CPP_API(void*, il2cpp_gchandle_get_target, void* handle)
 
 /**
  * @brief 释放 GC 句柄

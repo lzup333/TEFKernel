@@ -24,11 +24,15 @@
 #include <stdlib.h>
 
 #include "internal/terraria/netmanager.h"
+#include "internal/terraria/chest_instance_net.h"
+#include "internal/terraria/item_drop_net.h"
 #include "internal/terraria/wrapper/tile_manager.h"
 #include "terraria/wrapper/item_manager.h"
 
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
+#include <stdatomic.h>
 
 #include "internal/crash_handler.h"
 #include "internal/log.h"
@@ -157,7 +161,7 @@ static int mod_multiplayer_version(const mod_handle_t *mod) {
     return info ? info->version_code : 0;
 }
 
-enum { CONTENT_PROTOCOL = 2 };
+enum { CONTENT_PROTOCOL = 4 };
 
 // 原版掉落物只传 type。用 FNV-1a 核对排序后的实际映射，不能只看 Mod 版本。
 static uint64_t item_mapping_checksum(void) {
@@ -1022,6 +1026,10 @@ int terraria_net_mode(void) {
     int mode = 0;
     if (patchlib_is_valid(f_net_mode))
         patchlib_field_get_value(f_net_mode, PATCH_NULL, &mode);
+#if defined(__ANDROID__)
+    /* PE的NetClientHost也负责收取客机请求、组包和向指定连接回包。 */
+    if (mode == 3) return 2;
+#endif
     return mode;
 }
 
@@ -1068,9 +1076,9 @@ static patch_handle_t resolve_telepathy_client(void) {
 /* 把原始字节包发出去（客户端 -> 服务端）。
  * 桌面：NetMessage.SendPacket(byte[] data, int remoteClient)，服务端用 256；
  * Android：Telepathy.Client.Send(byte[] data, int length)。 */
-static void net_send_raw_packet(const uint8_t *data, const int len) {
+static bool net_send_raw_packet(const uint8_t *data, const int len) {
     if (!data || len <= 0)
-        return;
+        return false;
     if (!patchlib_is_valid(m_net_send_raw)) {
         patch_handle_t cls = patchlib_type_get_type("Terraria", "NetMessage");
         if (patchlib_is_valid(cls)) {
@@ -1088,24 +1096,24 @@ static void net_send_raw_packet(const uint8_t *data, const int len) {
     }
     if (!patchlib_is_valid(m_net_send_raw)) {
         TEKLOG_WARN("net: 原始发送方法未解析（SendPacket/Telepathy.Send），包未发出");
-        return;
+        return false;
     }
 
     patch_handle_t uint8_type = patchlib_get_basic_type(PATCH_UINT8);
     if (!patchlib_is_valid(uint8_type))
-        return;
+        return false;
     patch_handle_t arr = patchlib_array_create((size_t) len, uint8_type);
     patchlib_free(uint8_type);
     if (!patchlib_is_valid(arr))
-        return;
-    patchlib_array_copy_from_c(arr, data, (size_t) len);
+        return false;
+    if (!patchlib_array_copy_from_c(arr, data, (size_t)len)) { patchlib_free(arr); return false; }
 
 #if defined(__ANDROID__)
     const patch_handle_t client = resolve_telepathy_client();
     if (!patchlib_is_valid(client)) {
         TEKLOG_WARN("net: Netplay.Connection.Client 尚未就绪，Mod 消息未发送");
         patchlib_free(arr);
-        return;
+        return false;
     }
     int length = len;
     void *args[2] = {&arr, &length};
@@ -1114,32 +1122,127 @@ static void net_send_raw_packet(const uint8_t *data, const int len) {
     void *args[2] = {&arr, &remote};
 #endif
 #if defined(__ANDROID__)
-    patchlib_method_invoke_args(m_net_send_raw, client, NULL, args);
+    bool sent = false;
+    patchlib_method_invoke_args(m_net_send_raw, client, &sent, args);
 #else
-    patchlib_method_invoke_args(m_net_send_raw, PATCH_NULL, NULL, args);
+    const bool sent = patchlib_method_invoke_args(m_net_send_raw, PATCH_NULL, NULL, args);
 #endif
     patchlib_free(arr);
+    return sent;
 }
 
-void terraria_net_send_mod_message(const char *mod_id, const char *channel,
-                                   const void *data, int len) {
-    if (!mod_id || !*mod_id || !channel || !*channel)
-        return;
-    tefkernel_crumb("mod message %s/%s len=%d", mod_id, channel, len);
-    if (terraria_net_mode() != 1) {
-        TEKLOG_WARN("net: mod message 只能在客户端发送 (netMode=%d)", terraria_net_mode());
-        return;
-    }
-    if (len < 0) len = 0;
-    if (len > 8192) len = 8192;
+/* 长度最高位标记分片。小消息的线上格式保持不变。 */
+#define TEF_FRAGMENT_FLAG UINT32_C(0x80000000)
+enum {
+    TEF_PACKET_PAYLOAD = 8192, TEF_FRAGMENT_HEADER = 12,
+    TEF_CHUNK = TEF_PACKET_PAYLOAD - TEF_FRAGMENT_HEADER,
+    TEF_PARTS = (TEF_NET_MESSAGE_MAX + TEF_CHUNK - 1) / TEF_CHUNK,
+    TEF_FRAGMENT_BUDGET = 16 * 1024 * 1024
+};
+typedef struct {
+    char owner[128], channel[128];
+    uint32_t peer, id, total, received;
+    time_t updated;
+    uint8_t *bytes;
+    bool seen[TEF_PARTS];
+} tef_assembly_t;
 
+static tef_assembly_t assemblies[256];
+static size_t assembly_bytes;
+static atomic_flag assembly_lock = ATOMIC_FLAG_INIT;
+static atomic_uint next_message_id = 1;
+
+static void fragment_put(uint8_t *p, uint32_t n) {
+    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(n >> (8 * i));
+}
+
+static uint32_t fragment_get(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void assembly_release(tef_assembly_t *a) {
+    if (a->bytes) assembly_bytes -= a->total;
+    free(a->bytes);
+    memset(a, 0, sizeof(*a));
+}
+
+static void assembly_reset(unsigned peer) {
+    while (atomic_flag_test_and_set(&assembly_lock)) {}
+    for (unsigned i = 0; i < 256; ++i)
+        if (assemblies[i].bytes && assemblies[i].peer == peer) assembly_release(&assemblies[i]);
+    atomic_flag_clear(&assembly_lock);
+}
+
+/* 按连接和消息编号隔离重组，允许交错、乱序和重复片，
+ * 绝不把不完整的内容交给物品同步或模组回调。 */
+static uint8_t *assemble_fragment(unsigned peer, const char *owner, const char *channel,
+                                  const uint8_t *p, uint32_t size, uint32_t *length) {
+    if (!p || !owner || !channel || strlen(owner) >= 128 || strlen(channel) >= 128) return NULL;
+    if (peer >= 256 || size <= TEF_FRAGMENT_HEADER || size > TEF_PACKET_PAYLOAD) return NULL;
+    const uint32_t id = fragment_get(p), total = fragment_get(p+4), offset = fragment_get(p+8);
+    const uint32_t n = size - TEF_FRAGMENT_HEADER;
+    if (total <= TEF_PACKET_PAYLOAD || total > TEF_NET_MESSAGE_MAX || offset >= total
+        || offset % TEF_CHUNK || n != (total-offset > TEF_CHUNK ? TEF_CHUNK : total-offset)) return NULL;
+    const time_t now = time(NULL);
+    uint8_t *result = NULL;
+    while (atomic_flag_test_and_set(&assembly_lock)) {}
+    tef_assembly_t *a = NULL, *empty = NULL;
+    unsigned active = 0;
+    for (unsigned i = 0; i < 256; ++i) {
+        tef_assembly_t *slot = &assemblies[i];
+        if (slot->bytes && now - slot->updated > 30) assembly_release(slot);
+        if (!slot->bytes) {
+            if (!empty) empty = slot;
+        } else if (slot->peer == peer) {
+            ++active;
+            if (slot->id == id) { a = slot; break; }
+        }
+    }
+    if (!a) {
+        if (!empty || active >= 4 || total > TEF_FRAGMENT_BUDGET - assembly_bytes) goto done;
+        a = empty;
+        if (!(a->bytes = malloc(total))) goto done;
+        a->peer = peer;
+        assembly_bytes += total;
+        a->id = id;
+        a->total = total;
+        strcpy(a->owner, owner);
+        strcpy(a->channel, channel);
+    }
+    if (a->total != total || strcmp(a->owner, owner) || strcmp(a->channel, channel)) goto done;
+    if (a->seen[offset / TEF_CHUNK]) {
+        if (memcmp(a->bytes+offset, p+TEF_FRAGMENT_HEADER, n)) assembly_release(a);
+        goto done;
+    }
+    memcpy(a->bytes+offset, p+TEF_FRAGMENT_HEADER, n);
+    a->seen[offset / TEF_CHUNK] = true;
+    a->received += n;
+    a->updated = now;
+    if (a->received == total) {
+        *length = total;
+        result = a->bytes;
+        a->bytes = NULL;
+        assembly_bytes -= total;
+        assembly_release(a);
+    }
+done:
+    atomic_flag_clear(&assembly_lock);
+    return result;
+}
+
+static uint8_t *encode_mod_message(const char *mod_id, const char *channel,
+                                   const void *data, int len, int *packet_len) {
+    if (!mod_id || !channel || len < 0 || len > TEF_PACKET_PAYLOAD || (len && !data))
+        return NULL;
     const size_t magic_len = strlen(TEFKERNEL_MAGIC_STRING);
     const size_t mod_len = strlen(mod_id);
     const size_t ch_len = strlen(channel);
+    if (!mod_len || mod_len >= 128 || !ch_len || ch_len >= 128)
+        return NULL;
     const size_t total = 2 + 1 + 1 + magic_len + 2 + mod_len + 2 + ch_len + 4 + (size_t) len;
 
     uint8_t *buf = malloc(total);
-    if (!buf) return;
+    if (!buf) return NULL;
     size_t o = 0;
     buf[o++] = (uint8_t) (total & 0xFF);
     buf[o++] = (uint8_t) ((total >> 8) & 0xFF);
@@ -1158,10 +1261,88 @@ void terraria_net_send_mod_message(const char *mod_id, const char *channel,
     buf[o++] = (uint8_t) ((len >> 24) & 0xFF);
     if (len > 0) memcpy(buf + o, data, (size_t) len);
 
-    TEKLOG_DEBUG("net: 发送 mod message mod=%s channel=%s len=%d total=%zu",
-                mod_id, channel, len, total);
-    net_send_raw_packet(buf, (int) total);
-    free(buf);
+    *packet_len = (int)total;
+    return buf;
+}
+
+static bool send_encoded(int player, const uint8_t *buf, int packet_len) {
+    if (player < 0) return net_send_raw_packet(buf, packet_len);
+#if defined(__ANDROID__)
+    if (player < 0 || player >= 255 || terraria_net_mode() != 2)
+        return false;
+    static patch_handle_t f_server, f_transport, m_send;
+    if (!f_server || !f_transport || !m_send) {
+        patch_handle_t netplay = patchlib_type_get_type("Terraria", "Netplay");
+        patch_handle_t remote = patchlib_type_get_type("Terraria", "RemoteServer");
+        patch_handle_t transport = patchlib_type_get_type("Telepathy", "Server");
+        if (!f_server && netplay) f_server = patchlib_type_get_field(netplay, "Server");
+        if (!f_transport && remote) f_transport = patchlib_type_get_field(remote, "Client");
+        if (!m_send && transport) m_send = patchlib_type_get_method_by_param_count(transport, "Send", 3);
+        patchlib_free(netplay);
+        patchlib_free(remote);
+        patchlib_free(transport);
+    }
+    if (!f_server || !f_transport || !m_send) return false;
+    patch_handle_t server = PATCH_NULL, transport = PATCH_NULL;
+    patchlib_field_get_value(f_server, PATCH_NULL, &server);
+    if (!server) return false;
+    patchlib_field_get_value(f_transport, server, &transport);
+    if (!transport) return false;
+
+    patch_handle_t byte_type = patchlib_get_basic_type(PATCH_UINT8);
+    patch_handle_t packet = byte_type ? patchlib_array_create((size_t)packet_len, byte_type) : PATCH_NULL;
+    patchlib_free(byte_type);
+    bool sent = false;
+    if (packet) {
+        if (!patchlib_array_copy_from_c(packet, buf, (size_t)packet_len)) { patchlib_free(packet); return false; }
+        void *args[] = {&player, &packet, &packet_len};
+        patchlib_method_invoke_args(m_send, transport, &sent, args);
+        patchlib_free(packet);
+    }
+    return sent;
+#else
+    return false;
+#endif
+}
+
+static bool send_message(int player, const char *owner, const char *channel, const void *data, int len) {
+    if (len < 0 || len > TEF_NET_MESSAGE_MAX || (len && !data)) return false;
+    int packet_len;
+    if (len <= TEF_PACKET_PAYLOAD) {
+        uint8_t *packet = encode_mod_message(owner, channel, data, len, &packet_len);
+        if (!packet) return false;
+        const bool ok = send_encoded(player, packet, packet_len);
+        free(packet);
+        return ok;
+    }
+    const uint32_t id = atomic_fetch_add(&next_message_id, 1);
+    uint8_t *part = malloc(TEF_PACKET_PAYLOAD);
+    if (!part) return false;
+    fragment_put(part, id);
+    fragment_put(part+4, (uint32_t)len);
+    bool ok = true;
+    for (int offset = 0; offset < len && ok; offset += TEF_CHUNK) {
+        const int n = len-offset > TEF_CHUNK ? TEF_CHUNK : len-offset;
+        fragment_put(part+8, (uint32_t)offset);
+        memcpy(part+TEF_FRAGMENT_HEADER, (const uint8_t *)data+offset, (size_t)n);
+        const int size = TEF_FRAGMENT_HEADER + n;
+        uint8_t *packet = encode_mod_message(owner, channel, part, size, &packet_len);
+        if (!packet) { ok = false; break; }
+        fragment_put(packet+packet_len-size-4, TEF_FRAGMENT_FLAG | (uint32_t)size);
+        ok = send_encoded(player, packet, packet_len);
+        free(packet);
+    }
+    free(part);
+    return ok;
+}
+
+void terraria_net_send_mod_message(const char *owner, const char *channel, const void *data, int len) {
+    if (terraria_net_mode() == 1 && !send_message(-1, owner, channel, data, len))
+        TEKLOG_WARN("net: failed to send mod message (%d bytes)", len);
+}
+
+bool terraria_net_reply_mod_message(int player, const char *owner, const char *channel, const void *data, int len) {
+    return player >= 0 && player < 255 && terraria_net_mode() == 2 && send_message(player, owner, channel, data, len);
 }
 
 static void resolve_net_sync_methods(void) {
@@ -1336,13 +1517,15 @@ static bool handle_mod_message(const uint8_t *data, const int length,
     p += magic_len; remain -= magic_len;
 
     const int mod_len = p[0] | (p[1] << 8); p += 2; remain -= 2;
-    if (mod_len <= 0 || mod_len >= (int) sizeof(mod_id) || remain < mod_len) return true;
+    if (mod_len <= 0 || mod_len >= (int) sizeof(mod_id) || remain < mod_len + 2) return true;
+    if (memchr(p, '\0', (size_t)mod_len)) return true;
     memcpy(mod_id, p, (size_t) mod_len);
     mod_id[mod_len] = '\0';
     p += mod_len; remain -= mod_len;
 
     const int ch_len = p[0] | (p[1] << 8); p += 2; remain -= 2;
-    if (ch_len <= 0 || ch_len >= (int) sizeof(channel) || remain < ch_len) return true;
+    if (ch_len <= 0 || ch_len >= (int) sizeof(channel) || remain < ch_len + 4) return true;
+    if (memchr(p, '\0', (size_t)ch_len)) return true;
     memcpy(channel, p, (size_t) ch_len);
     channel[ch_len] = '\0';
     p += ch_len; remain -= ch_len;
@@ -1350,16 +1533,31 @@ static bool handle_mod_message(const uint8_t *data, const int length,
     uint32_t data_len = (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
                         ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
     p += 4; remain -= 4;
-    if (data_len > (uint32_t) remain) data_len = (uint32_t) remain;
+    const bool fragmented = (data_len & TEF_FRAGMENT_FLAG) != 0;
+    data_len &= ~TEF_FRAGMENT_FLAG;
+    if (data_len > TEF_PACKET_PAYLOAD || data_len != (uint32_t)remain) return true;
 
+    const int mode = terraria_net_mode();
+    if (mode != 1 && mode != 2) return true;
     int client = -1;
-    if (patchlib_is_valid(who_am_i))
+    if (mode == 2 && patchlib_is_valid(who_am_i))
         patchlib_field_get_value(who_am_i, instance, &client);
+    if (mode == 2 && (client < 0 || client >= 255)) return true;
 
-    TEKLOG_DEBUG("net: mod message mod=%s channel=%s len=%u client=%d",
-                mod_id, channel, data_len, client);
-    if (g_mod_message_cb)
-        g_mod_message_cb(mod_id, channel, p, (int) data_len, client);
+    uint8_t *joined = NULL;
+    if (fragmented) {
+        joined = assemble_fragment(client < 0 ? 255u : (unsigned)client, mod_id, channel, p, data_len, &data_len);
+        if (!joined) return true;
+        p = joined;
+    }
+    bool handled = false;
+#if defined(__ANDROID__)
+    handled = tef_chest_instance_net_receive(mod_id, channel, p, data_len, client)
+           || tef_item_drop_net_receive(mod_id, channel, p, data_len, client);
+#endif
+    if (!handled && g_mod_message_cb)
+        g_mod_message_cb(mod_id, channel, p, (int)data_len, client);
+    free(joined);
     return true;
 }
 
@@ -1429,6 +1627,7 @@ static bool get_data_hook(patch_handle_t instance, void **args,
         }
     }
 
+    if ((msg_type == 2 || msg_type == 3) && terraria_net_mode() == 1) assembly_reset(255);
 #if !defined(__ANDROID__)
     // 普通数据包不需要复制接收缓冲区。每次读取字段都会创建新的托管句柄。
     if (msg_type != 1 && msg_type != TEFK_MOD_MESSAGE_ID) {
@@ -1490,6 +1689,7 @@ static bool get_data_hook(patch_handle_t instance, void **args,
             return true;
         }
 
+        assembly_reset((unsigned)client);
         terraria_netmanager_client_connections[client] = CONNECTION_TYPE_NONE;
         terraria_netmanager_client_errors[client] = ERROR_NONE;
         terraria_netmanager_error_details[client][0] = '\0';
@@ -1586,6 +1786,7 @@ static bool send_data_hook(patch_handle_t instance, void **args,
     patch_handle_t error_text = *(patch_handle_t *) args[3];
 
     if (msg_type == 2 && remote_client >= 0 && remote_client < 256) {
+        assembly_reset((unsigned)remote_client);
         TEKLOG_DEBUG("SendData: msgType=2, g_error_message_id=%d, details=%s",
                      terraria_netmanager_client_errors[remote_client],
                      terraria_netmanager_error_details[remote_client]);
@@ -1652,7 +1853,18 @@ static void process_data_detour(void *self, void *data, int length, int *message
     void *args[2] = {&data, &length};
     if (get_data_hook((patch_handle_t) self, args, NULL, NULL))
         return;
+    const il2cpp_array_t *packet = data;
+    const int mode = terraria_net_mode();
+    const bool valid = self && packet && length > 0 && (uint32_t)length <= packet->m_length;
+    int sender = -1;
+    if (valid && mode == 2 && patchlib_is_valid(who_am_i)) {
+        patchlib_field_get_value(who_am_i, self, &sender);
+        tef_item_drop_net_before_vanilla(sender, packet + 1, (size_t)length);
+    }
     g_orig_process_data(self, data, length, message_type);
+    if (valid && (mode == 1 || mode == 2))
+        tef_chest_instance_net_note_update(sender, packet + 1, (size_t)length);
+    if (valid && (mode == 1 || mode == 2)) tef_item_drop_net_after_vanilla(packet + 1, (size_t)length);
 }
 
 static void send_data_detour(int msg_type, int remote_client, int ignore_client, void *text,
@@ -1661,8 +1873,12 @@ static void send_data_detour(int msg_type, int remote_client, int ignore_client,
     void *args[11] = {&msg_type, &remote_client, &ignore_client, &text,
                       &number, &n2, &n3, &n4, &n5, &n6, &n7};
     send_data_hook(NULL, args, NULL, NULL);
+    const int drop_mode = (msg_type == 21 || msg_type == 90) ? terraria_net_mode() : 0;
+    if (drop_mode == 1 && msg_type == 21) tef_item_drop_net_send(number, remote_client, ignore_client);
     g_orig_send_data(msg_type, remote_client, ignore_client, text, number,
                      n2, n3, n4, n5, n6, n7);
+    if (msg_type == 32) tef_chest_instance_net_after_send(number, n2, remote_client);
+    if (drop_mode == 2) tef_item_drop_net_send(number, remote_client, ignore_client);
 }
 
 static bool client_send_detour(void *self, void *data, int length) {

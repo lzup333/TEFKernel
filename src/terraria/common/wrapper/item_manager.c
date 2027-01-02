@@ -21,6 +21,7 @@
  *******************************************************************************/
 
 #include "internal/terraria/wrapper/item_manager.h"
+#include "internal/terraria/core/item_instance_data.h"
 #include "internal/terraria/wrapper/npc_manager.h"
 #include "internal/terraria/entity.h"
 #include "terraria/wrapper/language_manager.h"
@@ -3296,6 +3297,7 @@ void terraria_item_manager_init() {
 
     /* 自定义物品的 can_use：Player.ItemCheck_CheckCanUse_Inner(Item, bool) */
     {
+    tef_item_instance_data_install(item_class, set_defaults);
         patch_handle_t t_player = patchlib_type_get_type("Terraria", "Player");
         if (patchlib_is_valid(t_player)) {
             patch_handle_t m_can_use = patchlib_type_get_method_by_param_count(

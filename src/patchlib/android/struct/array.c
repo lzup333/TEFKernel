@@ -21,6 +21,7 @@
  * Modified: 2026/08/04 - Removed element size limit to support structs
  *******************************************************************************/
 #include "patchlib/struct/array.h"
+#include "internal/patchlib/android_array.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -88,6 +89,20 @@ size_t patchlib_array_element_size(patch_handle_t array) {
     if (!patchlib_is_valid(array))
         return 0;
     return get_array_element_size(array);
+}
+
+bool patchlib_android_array_index_at_address(patch_handle_t array, const void *address, size_t *index) {
+    if (!array || !address || !index) return false;
+    const uintptr_t start = (uintptr_t)ARRAY_DATA_START(array);
+    const uintptr_t pointer = (uintptr_t)address;
+    if (pointer < start) return false;
+    const uintptr_t offset = pointer - start;
+    const size_t size = il2cpp_array_get_byte_length(array);
+    if (offset >= size) return false;
+    const size_t width = get_array_element_size(array);
+    if (!width || offset % width != 0) return false;
+    *index = offset / width;
+    return true;
 }
 
 bool patchlib_array_at(patch_handle_t array, const size_t index, void* out_value) {

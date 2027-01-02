@@ -21,6 +21,7 @@
  *******************************************************************************/
 
 #include "internal/terraria/core/save/tef_player_save.h"
+#include "internal/terraria/core/item_instance_data.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,8 +40,9 @@
 /* ================================================================
  * 写入
  * ================================================================ */
-static void write_items_seg(tef_save_wbuf_t *seg, patch_handle_t player) {
-  const size_t arr = tef_save_wb_begin_array(seg, TEF_SAVE_ITEMS_ARRAY);
+static void write_items_seg(tef_save_wbuf_t *seg, patch_handle_t player, bool vanilla_data_only) {
+  const size_t arr = tef_save_wb_begin_array(seg,
+      vanilla_data_only ? TEF_SAVE_ITEMS_VANILLA_DATA_ARRAY : TEF_SAVE_ITEMS_ARRAY);
 
   tef_save_game_handles_t *h = tef_save_game_handles();
   const int base = terraria_item_id_get_count();
@@ -74,7 +76,18 @@ static void write_items_seg(tef_save_wbuf_t *seg, patch_handle_t player) {
        *   - 原版物品 + 原版前缀 / 无前缀：跳过（原版存档已覆盖）。 */
       const bool is_custom_item = (type >= base);
       const bool has_custom_prefix = ((int) prefix >= terraria_prefix_id_get_count());
-      if (!is_custom_item && !has_custom_prefix) { patchlib_free(item); continue; }
+      unsigned char *data = NULL;
+      size_t data_size = 0;
+      if (vanilla_data_only) {
+        if (!is_chest && !is_custom_item && stack == 1)
+          data = tef_instance_snapshot(item, -1, 0, 0, &data_size);
+        if (!data_size) { patchlib_free(item); continue; }
+      } else if (!is_custom_item && !has_custom_prefix) {
+        patchlib_free(item);
+        continue;
+      } else if (!is_chest && is_custom_item) {
+        data = tef_instance_snapshot(item, -1, 0, 0, &data_size);
+      }
       
       /* 自定义物品（type >= base）：用 registry 的 (loader, mod, name) 作为稳定身份；
        * 原版物品（type < base）：三个字符串写空串。 */
@@ -125,6 +138,9 @@ static void write_items_seg(tef_save_wbuf_t *seg, patch_handle_t player) {
       tef_save_wb_tlv_str(seg, TEF_SAVE_ITEM_PREFIX_MOD,    p_mod);
       tef_save_wb_tlv_str(seg, TEF_SAVE_ITEM_PREFIX_NAME,   p_name);
       tef_save_wb_tlv_bool(seg, TEF_SAVE_ITEM_FAVORITED, favorited);
+      if (data_size && !data) seg->ok = false;
+      if (data) tef_save_wb_tlv_blob(seg, TEF_SAVE_ITEM_INSTANCE_DATA, data, (uint32_t)data_size);
+      free(data);
       tef_save_wb_end(seg, e);
 
       patchlib_free(item);
@@ -170,7 +186,8 @@ static void save_player_items(patch_handle_t player, patch_handle_t pfd) {
   tef_save_wbuf_t items = { .ok = true };
   tef_save_wbuf_t buffs = { .ok = true };
 
-  write_items_seg(&items, player);
+  write_items_seg(&items, player, false);
+  write_items_seg(&items, player, true);
   write_buffs_seg(&buffs, player);
 
   tef_save_seg_out_t segs[2] = {
@@ -251,7 +268,7 @@ static void apply_item(patch_handle_t player,
                        const char *loader, const char *mod, const char *name,
                        const uint32_t stack, const uint8_t prefix,
                        const char *p_loader, const char *p_mod, const char *p_name,
-                       const int favorited) {
+                       const int favorited, const void *data, uint32_t data_size, bool vanilla_data_only) {
   bool is_chest = false;
   patch_handle_t arr = tef_save_container_array(player, cont, &is_chest);
   if (!patchlib_is_valid(arr)) return;
@@ -261,15 +278,47 @@ static void apply_item(patch_handle_t player,
   if (type <= 0) { patchlib_free(arr); return; }
 
   const int final_prefix = resolve_prefix(prefix, p_loader, p_mod, p_name);
+  if (vanilla_data_only) {
+    if (!is_chest && stack == 1 && type < terraria_item_id_get_count()
+        && data && data_size && data_size <= TEF_ITEM_INSTANCE_DATA_MAX) {
+      const tef_save_game_handles_t *h = tef_save_game_handles();
+      patch_handle_t item = tef_save_container_get_item(arr, slot, false);
+      if (patchlib_is_valid(item)) {
+        int actual_type = 0, actual_stack = 0;
+        uint8_t actual_prefix = 0;
+        patchlib_field_get_value(h->ops.f_type, item, &actual_type);
+        patchlib_field_get_value(h->ops.f_stack, item, &actual_stack);
+        if (patchlib_is_valid(h->ops.f_item_prefix))
+          patchlib_field_get_value(h->ops.f_item_prefix, item, &actual_prefix);
+        /* 原版档持有物品，伴生档只恢复经过类型、数量和前缀核对的附加数据。 */
+        if (actual_type == type && actual_stack == 1 && actual_prefix == final_prefix)
+          tef_item_instance_data_set(item, data, data_size);
+        patchlib_free(item);
+      }
+    }
+    patchlib_free(arr);
+    return;
+  }
   tef_save_container_set_custom(arr, slot, is_chest, type, (int) stack,
                                 final_prefix, favorited);
+  if (!is_chest && type >= terraria_item_id_get_count()) {
+    patch_handle_t item = tef_save_container_get_item(arr, slot, false);
+    if (patchlib_is_valid(item)) {
+      int actual_type = 0;
+      patchlib_field_get_value(tef_save_game_handles()->ops.f_type, item, &actual_type);
+      if (actual_type == type && (data || data_size == 0))
+        tef_item_instance_data_set(item, data, data_size);
+      patchlib_free(item);
+    }
+  }
   patchlib_free(arr);
 }
 
 static void load_items_seg(tef_save_rd_t *seg, patch_handle_t player) {
   tef_save_tlv_t t;
   while (tef_save_rd_next(seg, &t)) {
-    if (t.tag != TEF_SAVE_ITEMS_ARRAY) continue;
+    const bool vanilla_data_only = t.tag == TEF_SAVE_ITEMS_VANILLA_DATA_ARRAY;
+    if (t.tag != TEF_SAVE_ITEMS_ARRAY && !vanilla_data_only) continue;
     tef_save_rd_t elems; uint32_t count;
     if (!tef_save_rd_array_begin(&t, &elems, &count)) continue;
 
@@ -282,6 +331,8 @@ static void load_items_seg(tef_save_rd_t *seg, patch_handle_t player) {
       uint8_t cont = 0, prefix = 0;
       int favorited = -1; /* 旧伴生存档没有此字段时保留原版存档读出的状态。 */
       uint32_t slot = 0, stack = 0, original_id = 0;
+      uint32_t data_size = 0;
+      const void *data = NULL;
       const char *loader = NULL, *mod = NULL, *name = NULL;
       const char *p_loader = NULL, *p_mod = NULL, *p_name = NULL;
 
@@ -300,12 +351,15 @@ static void load_items_seg(tef_save_rd_t *seg, patch_handle_t player) {
           case TEF_SAVE_ITEM_PREFIX_MOD:      p_mod       = tef_save_rd_str(&f); break;
           case TEF_SAVE_ITEM_PREFIX_NAME:     p_name      = tef_save_rd_str(&f); break;
           case TEF_SAVE_ITEM_FAVORITED:       favorited   = tef_save_rd_bool(&f) ? 1 : 0; break;
+          case TEF_SAVE_ITEM_INSTANCE_DATA:
+            if (f.type == TEF_SAVE_T_BLOB) data = tef_save_rd_blob(&f, &data_size);
+            break;
           default: break;
         }
       }
       if (stack > 0)
         apply_item(player, cont, slot, original_id, loader, mod, name,
-                   stack, prefix, p_loader, p_mod, p_name, favorited);
+                   stack, prefix, p_loader, p_mod, p_name, favorited, data, data_size, vanilla_data_only);
     }
   }
 }
@@ -486,11 +540,23 @@ void tef_player_save_init(void) {
     return;
   }
 
-  patch_handle_t save_player = patchlib_type_get_method_by_param_count(player_class, "SavePlayer", 3);
+#if defined(__ANDROID__)
+  /* PE 在外层 SavePlayer 跳过服务端角色，伴生数据应随本地角色文件一起保存。 */
+  const char *save_name = "InternalSavePlayerFile";
+  const int save_args = 1;
+#else
+  const char *save_name = "SavePlayer";
+  const int save_args = 3;
+#endif
+  patch_handle_t save_player = patchlib_type_get_method_by_param_count(player_class, save_name, save_args);
   if (patchlib_is_valid(save_player)) {
-    patchlib_install_prepost_hook(save_player, NULL, player_save_postfix);
-    TEKLOG_DEBUG("tef_save_player_save: hooked Player.SavePlayer");
+    if (patchlib_install_prepost_hook(save_player, NULL, player_save_postfix) == PATCH_HOOK_INVALID_ID)
+      TEKLOG_ERROR("tef_save_player_save: failed to hook Player.%s", save_name);
+    else
+      TEKLOG_DEBUG("tef_save_player_save: hooked Player.%s", save_name);
     patchlib_free(save_player);
+  } else {
+    TEKLOG_ERROR("tef_save_player_save: Player.%s(%d) not found", save_name, save_args);
   }
   patch_handle_t load_player = patchlib_type_get_method_by_param_count(player_class, "LoadPlayer", 2);
   if (patchlib_is_valid(load_player)) {
