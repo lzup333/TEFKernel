@@ -491,11 +491,14 @@ static void dump_crashed_stack(const ucontext_t *uc) {
 static void posix_signal_handler(int signal_code, siginfo_t *info, void *context) {
     /* 运行时自己的空引用/除零检查：低地址故障直接还给原 handler。
      * 不做日志，避免每次 NullReferenceException 刷屏。 */
+    if ((signal_code == SIGSEGV || signal_code == SIGBUS || signal_code == SIGFPE) &&
+        info && info->si_code > 0 && (uintptr_t) info->si_addr < 0x10000 &&
+        crash_forward_to_previous(signal_code, info, context))
+        return;
+
     if (signal_code != SIGABRT && info &&
         (uintptr_t) info->si_addr < 0x10000) {
-        /* 低地址 = 空指针/空函数指针。以前为了躲 IL2CPP 自己处理的空引用检查
-         * 直接转给原 handler，结果真正的致命空指针也不留栈。
-         * 现在只记一条 WARN，然后继续走完整崩溃处理（crumbs + backtrace）。 */
+        /* 没有可接收信号的原处理器，继续记录致命故障。 */
         static volatile int low_logged = 0;
         if (low_logged < 4) {
             low_logged++;
