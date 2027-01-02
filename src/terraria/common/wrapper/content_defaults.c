@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdlib.h>
 
+#include "internal/log.h"
 #include "patchlib/field.h"
 #include "patchlib/method.h"
 #include "patchlib/type.h"
@@ -139,12 +140,20 @@ bool terraria_content_bind_vanilla_sound(terraria_content_kind_t kind, void *con
                                         const char *field, const char *sound_id) {
     if (!content || !field || !sound_id) return false;
     patch_handle_t style = terraria_audio_manager_get_vanilla(sound_id);
-    if (!patchlib_is_valid(style)) return false;
+    if (!patchlib_is_valid(style)) {
+        TEKLOG_ERROR("content sound: SoundID.%s is missing or uninitialized", sound_id);
+        return false;
+    }
     const char *class_name = content_class(kind);
     /* 弹幕销毁音效由内核播放，原版 Projectile 没有 KillSound 字段。 */
     bool projectile_death = kind == TERRARIA_CONTENT_PROJECTILE && !strcmp(field, "KillSound");
     patch_handle_t target = !projectile_death && class_name ? content_field(class_name, field) : PATCH_NULL;
-    if (!projectile_death && !patchlib_is_valid(target)) { patchlib_free(style); return false; }
+    if (!projectile_death && !patchlib_is_valid(target)) {
+        TEKLOG_ERROR("content sound: Terraria.%s.%s was not found",
+                     class_name ? class_name : "(unknown)", field);
+        patchlib_free(style);
+        return false;
+    }
     vanilla_sound_t *s = calloc(1, sizeof(*s));
     if (!s) { patchlib_free(target); patchlib_free(style); return false; }
     s->field = strdup(field);

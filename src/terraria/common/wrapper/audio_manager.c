@@ -23,6 +23,7 @@
 #include "miniaudio.h"
 
 #include "patchlib/type.h"
+#include "patchlib/il2cpp_api.h"
 #include "patchlib/field.h"
 #include "patchlib/property.h"
 #include "patchlib/method.h"
@@ -60,7 +61,13 @@ patch_handle_t terraria_audio_manager_get_vanilla(const char *name) {
     patch_handle_t cls = patchlib_type_get_type("Terraria.ID", "SoundID");
     patch_handle_t field = patchlib_is_valid(cls) ? patchlib_type_get_field(cls, name) : PATCH_NULL;
     patch_handle_t style = PATCH_NULL;
-    if (patchlib_is_valid(field)) patchlib_field_get_value(field, PATCH_NULL, &style);
+    if (patchlib_is_valid(field)) {
+#if defined(__ANDROID__)
+        // PatchLib 直接读取静态字段，不会像托管代码一样触发 SoundID 的类型初始化。
+        if (il2cpp_runtime_class_init) il2cpp_runtime_class_init((void *)cls);
+#endif
+        patchlib_field_get_value(field, PATCH_NULL, &style);
+    }
     patchlib_free(field);
     patchlib_free(cls);
     return style;

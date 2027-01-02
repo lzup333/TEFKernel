@@ -87,6 +87,11 @@ int terraria_projectile_manager_spawn(patch_handle_t entity, int type,
         patchlib_field_get_value(spawn_methods.player, PATCH_NULL, &local);
     else if (patchlib_is_valid(spawn_methods.get_player))
         patchlib_method_invoke_args(spawn_methods.get_player, PATCH_NULL, &local, NULL);
+#if __ANDROID__
+    /* PE的NetClientHost同时运行玩家与房主逻辑，只允许显式指定本机角色。 */
+    if (mode == 3 && local >= 0 && local < 255 && owner == local)
+        mode = 1;
+#endif
     if (mode < 0 || mode > 2 || local < 0 || local > 255 ||
         (owner == -1 && mode == 1) || (owner != -1 && owner != local))
         return -1;
