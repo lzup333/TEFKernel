@@ -72,6 +72,8 @@ typedef void (*tef_gui_draw_cb)(const tef_gui_frame_t *frame, void *user);
  * @brief 注册每帧绘制回调（按注册顺序绘制）
  */
 DEFINE_FUNCTION(void, terraria_gui_add_draw, tef_gui_draw_cb cb, void *user)
+/* 注册成功时返回 true；后端或绘制钩子不可用时返回 false。 */
+DEFINE_FUNCTION(bool, terraria_gui_try_add_draw, tef_gui_draw_cb cb, void *user)
 
 /**
  * @brief 移除绘制回调

@@ -1353,11 +1353,16 @@ void tpf_init_libtefkernel() {
     TPF_KERNEL_SYMBOL(terraria_mod_settings_register_category);
     TPF_KERNEL_SYMBOL(terraria_mod_settings_unregister_page);
     TPF_KERNEL_SYMBOL(terraria_gui_add_draw);
+    TPF_KERNEL_SYMBOL(terraria_gui_try_add_draw);
     TPF_KERNEL_SYMBOL(terraria_gui_remove_draw);
     TPF_KERNEL_SYMBOL(terraria_gui_rect);
     TPF_KERNEL_SYMBOL(terraria_gui_text);
     TPF_KERNEL_SYMBOL(terraria_gui_string_text);
     TPF_KERNEL_SYMBOL(terraria_gui_image);
+    TPF_KERNEL_SYMBOL(terraria_gui_draw_string);
+    TPF_KERNEL_SYMBOL(terraria_gui_image_raw);
+    TPF_KERNEL_SYMBOL(terraria_gui_begin_external);
+    TPF_KERNEL_SYMBOL(terraria_gui_end_external);
 
     // audio_manager
     TPF_KERNEL_SYMBOL(terraria_audio_manager_decode);

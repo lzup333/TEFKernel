@@ -13,11 +13,13 @@
 
 #include "internal/terraria/gui.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "internal/log.h"
+#include "internal/platform_threads.h"
 #include "patchlib/field.h"
 #include "patchlib/il2cpp_api.h"
 #include "patchlib/method.h"
@@ -25,24 +27,21 @@
 #include "patchlib/struct/string.h"
 #include "patchlib/type.h"
 #include "tefstd/vector.h"
+#include "terraria/texture2d.h"
 
 #define GUI_MAX_TEXT 96
 
 typedef struct { float x, y; } v2f;
+#if defined(__ANDROID__)
+/* PE的Color按A、B、G、R四个字节存储，和桌面端的字段顺序相反。 */
+typedef struct { uint8_t a, b, g, r; } color4;
+#else
 typedef struct { uint8_t r, g, b, a; } color4;
+#endif
 
 /* Terraria/Unity 的 UI 批次是 AlphaBlend(One, InvSrcAlpha)，纹理和**顶点色**都按
  * 预乘 alpha 处理。只改 alpha 通道不会把图画淡，反而会把背景透上来显得更亮；
  * 必须把 RGB 也乘上 alpha。 */
-static unsigned premul_color(const unsigned c) {
-    const unsigned a = (c >> 24) & 0xFFu;
-    if (a == 255u) return c;
-    const unsigned r = ((c & 0xFFu) * a + 127u) / 255u;
-    const unsigned g = (((c >> 8) & 0xFFu) * a + 127u) / 255u;
-    const unsigned b = (((c >> 16) & 0xFFu) * a + 127u) / 255u;
-    return r | (g << 8) | (b << 16) | (a << 24);
-}
-
 static color4 premul_color4(color4 c) {
     const unsigned a = c.a;
     if (a != 255u) {
@@ -60,10 +59,9 @@ typedef struct { uint8_t has; uint8_t pad[3]; float m[16]; } nmat;
 typedef void (*fn_invbg)(void *sb, rect4 r, color4 c);
 typedef v2f (*fn_border_string)(void *sb, void *str, v2f pos, color4 c, float scale,
                                 float ax, float ay, int32_t max_chars);
-typedef void (*fn_draw_tex)(void *sb, void *tex, v2f pos, rect4 *src,
-                            unsigned int color, float rotation, v2f origin, v2f scale,
-                            int effects, float depth);
-typedef void (*fn_draw_string)(void *sb, void *font, void *text, v2f pos, unsigned int color,
+typedef void (*fn_draw_tex)(void *sb, void *tex, rect4 destination, color4 color,
+                            const void *method_info);
+typedef void (*fn_draw_string)(void *sb, void *font, void *text, v2f pos, color4 color,
                                float rotation, v2f origin, float scale, int effects, float depth);
 typedef void (*fn_begin8)(void *self, int sort_mode, void *blend, void *sampler,
                           void *depth, void *raster, void *effect, nmat *xform,
@@ -77,6 +75,15 @@ typedef struct {
 /* 绘制回调表：动态数组，元素类型 gui_entry_t */
 static tefstd_vector_t g_entries;
 static bool g_entries_ready;
+#if defined(__ANDROID__)
+/* Android 的 mtx_t 对应 pthread_mutex_t。使用 Bionic 的递归锁静态初值，
+ * 保留回调重入能力，避免运行时 mtx_init 拒绝递归模式。 */
+static mtx_t g_entries_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+static const bool g_entries_lock_ready = true;
+#else
+static mtx_t g_entries_lock;
+static bool g_entries_lock_ready;
+#endif
 
 static patch_handle_t t_main;
 static patch_handle_t f_sprite_batch;
@@ -93,13 +100,13 @@ static patch_handle_t g_blend;         /* 当帧的 AlphaBlend 实例 */
 
 static patch_handle_t a_screen_w, a_screen_h;   /* 字段或属性 */
 static patch_handle_t m_get_screen_w, m_get_screen_h;
-static patch_handle_t a_mouse_x, a_mouse_y, a_mouse_left, a_mouse_left_release;
+static patch_handle_t a_mouse_x, a_mouse_y, a_mouse_left;
 static patch_handle_t a_show_splash;
 static patch_handle_t m_get_show_splash;
 /* 与原版 Buff 栏一致的可见性条件 */
 static patch_handle_t a_game_menu, a_options_window, a_inventory, a_fancy_ui;
 static patch_handle_t m_get_game_menu, m_get_options_window, m_get_inventory, m_get_fancy_ui;
-static patch_handle_t m_get_mouse_x, m_get_mouse_y, m_get_mouse_left, m_get_mouse_left_release;
+static patch_handle_t m_get_mouse_x, m_get_mouse_y, m_get_mouse_left;
 
 static patch_hook_id_t g_draw_hook = PATCH_HOOK_INVALID_ID;
 static bool g_enabled;
@@ -247,7 +254,8 @@ static bool sb_begin(void) {
         if (fn) {
             /* 显式传 AlphaBlend：blend 传 NULL 会沿用上一笔绘制的混合状态（常见是
              * additive），表现就是图标发蓝/发亮。 */
-            fn(g_sb, 0, g_blend, NULL, NULL, NULL, NULL, &ident, true);
+            /* Main.Draw后置时原版已提交延迟批次，画布必须自行提交当前批次。 */
+            fn(g_sb, 0, g_blend, NULL, NULL, NULL, NULL, &ident, false);
             return true;
         }
     }
@@ -271,9 +279,9 @@ static bool ensure_batch(void) {
 static color4 color_of(unsigned rgba) {
     color4 c;
     c.a = (uint8_t) ((rgba >> 24) & 0xFF);
-    c.r = (uint8_t) (rgba & 0xFF);
+    c.r = (uint8_t) ((rgba >> 16) & 0xFF);
     c.g = (uint8_t) ((rgba >> 8) & 0xFF);
-    c.b = (uint8_t) ((rgba >> 16) & 0xFF);
+    c.b = (uint8_t) (rgba & 0xFF);
     return c;
 }
 
@@ -477,12 +485,10 @@ void terraria_gui_draw_string(patch_handle_t font, const char *text, float x, fl
     }
     const color4 c = premul_color4(color_of(rgba));
 #if defined(__ANDROID__)
-    const unsigned packed = (unsigned) c.r | ((unsigned) c.g << 8) |
-                            ((unsigned) c.b << 16) | ((unsigned) c.a << 24);
     fn_draw_string fn = (fn_draw_string) patchlib_method_get_pointer(m_draw_string);
     v2f pos = {x, y};
     v2f origin = {0.0f, 0.0f};
-    if (fn) fn(g_sb, font, str, pos, packed, 0.0f, origin, scale > 0 ? scale : 1.0f, 0, 0.0f);
+    if (fn) fn(g_sb, font, str, pos, c, 0.0f, origin, scale > 0 ? scale : 1.0f, 0, 0.0f);
 #else
     v2f pos = {x, y};
     v2f origin = {0.0f, 0.0f};
@@ -495,26 +501,35 @@ void terraria_gui_draw_string(patch_handle_t font, const char *text, float x, fl
     text_release_temp(temp_pin);
 }
 
+#if defined(__ANDROID__)
+static void draw_mobile_texture(patch_handle_t texture, float x, float y, float w, float h,
+                                color4 color) {
+    const int width = terraria_texture2d_get_width(texture);
+    const int height = terraria_texture2d_get_height(texture);
+    if (width <= 0 || height <= 0) {
+        static bool reported_invalid_size;
+        if (!reported_invalid_size) {
+            reported_invalid_size = true;
+            TEKLOG_WARN("Canvas texture has invalid dimensions: %dx%d", width, height);
+        }
+        return;
+    }
+    const rect4 destination = {(int)x, (int)y, (int)ceilf(w), (int)ceilf(h)};
+    fn_draw_tex fn = (fn_draw_tex) patchlib_method_get_pointer(m_draw_tex);
+    if (fn) fn(g_sb, texture, destination, color, m_draw_tex);
+}
+#endif
+
 void terraria_gui_image(patch_handle_t texture, float x, float y, float w, float h,
                         unsigned rgba) {
     if (!g_in_draw || g_sb == NULL || m_draw_tex == PATCH_NULL || !texture || w <= 0 || h <= 0)
         return;
     if (!ensure_batch()) return;
-    color4 c = color_of(rgba);
+    color4 c = premul_color4(color_of(rgba));
 #if defined(__ANDROID__)
-    /* 图标统一按 32x32 源尺寸缩放 */
-    v2f pos = {x, y};
-    v2f origin = {0.0f, 0.0f};
-    v2f scale = {w / 32.0f, h / 32.0f};
-    unsigned int packed = (unsigned int) c.r | ((unsigned int) c.g << 8) |
-                          ((unsigned int) c.b << 16) | ((unsigned int) c.a << 24);
-    packed = premul_color(packed);
-    fn_draw_tex fn = (fn_draw_tex) patchlib_method_get_pointer(m_draw_tex);
-    rect4 src = {0, 0, 32, 32};
-    if (fn) fn(g_sb, texture, pos, &src, packed, 0.0f, origin, scale, 0, 0.0f);
+    draw_mobile_texture(texture, x, y, w, h, c);
 #else
     rect4 dest = {(int) x, (int) y, (int) w, (int) h};
-    c = premul_color4(c);
     void *args[3] = {&texture, &dest, &c};
     patchlib_method_invoke_args(m_draw_tex, g_sb, NULL, args);
 #endif
@@ -538,17 +553,12 @@ void terraria_gui_image_raw(patch_handle_t texture, float x, float y, float w, f
     if (!g_in_draw || g_sb == NULL || m_draw_tex == PATCH_NULL || !texture || w <= 0 || h <= 0)
         return;
     if (!ensure_batch()) return;
-#if defined(__ANDROID__)
-    v2f pos = {x, y};
-    v2f origin = {0.0f, 0.0f};
-    v2f scale = {w / 32.0f, h / 32.0f};
-    fn_draw_tex fn = (fn_draw_tex) patchlib_method_get_pointer(m_draw_tex);
-    rect4 src = {0, 0, 32, 32};
-    if (fn) fn(g_sb, texture, pos, &src, premul_color(raw_color), 0.0f, origin, scale, 0, 0.0f);
-#else
     color4 c;
     memcpy(&c, &raw_color, sizeof(c));
     c = premul_color4(c);
+#if defined(__ANDROID__)
+    draw_mobile_texture(texture, x, y, w, h, c);
+#else
     rect4 dest = {(int) x, (int) y, (int) w, (int) h};
     void *args[3] = {&texture, &dest, &c};
     patchlib_method_invoke_args(m_draw_tex, g_sb, NULL, args);
@@ -559,11 +569,13 @@ void terraria_gui_image_raw(patch_handle_t texture, float x, float y, float w, f
 /* 回调注册                                                            */
 /* ------------------------------------------------------------------ */
 
-void terraria_gui_add_draw(tef_gui_draw_cb cb, void *user) {
-    if (!cb) return;
-    if (!g_entries_ready) {
-        TEKLOG_ERROR("gui: add_draw before init");
-        return;
+bool terraria_gui_try_add_draw(tef_gui_draw_cb cb, void *user) {
+    if (!cb || !g_entries_lock_ready) return false;
+    mtx_lock(&g_entries_lock);
+    if (!g_entries_ready || g_draw_hook == PATCH_HOOK_INVALID_ID) {
+        mtx_unlock(&g_entries_lock);
+        TEKLOG_ERROR("gui: draw callback rejected because the render hook is not ready");
+        return false;
     }
 
     /* 已注册：只更新 user，不占新槽位 */
@@ -572,29 +584,39 @@ void terraria_gui_add_draw(tef_gui_draw_cb cb, void *user) {
         gui_entry_t *e = (gui_entry_t *) tefstd_vector_at(&g_entries, i);
         if (e && e->cb == cb) {
             e->user = user;
-            return;
+            mtx_unlock(&g_entries_lock);
+            return true;
         }
     }
 
     gui_entry_t e = {cb, user};
     if (!tefstd_vector_push_back(&g_entries, &e)) {
+        mtx_unlock(&g_entries_lock);
         TEKLOG_ERROR("gui: push_back failed");
-        return;
+        return false;
     }
     TEKLOG_DEBUG("gui: draw callback added (%zu)", tefstd_vector_size(&g_entries));
+    mtx_unlock(&g_entries_lock);
+    return true;
+}
+
+void terraria_gui_add_draw(tef_gui_draw_cb cb, void *user) {
+    terraria_gui_try_add_draw(cb, user);
 }
 
 void terraria_gui_remove_draw(tef_gui_draw_cb cb) {
-    if (!cb || !g_entries_ready) return;
-    const size_t n = tefstd_vector_size(&g_entries);
+    if (!cb || !g_entries_lock_ready) return;
+    mtx_lock(&g_entries_lock);
+    const size_t n = g_entries_ready ? tefstd_vector_size(&g_entries) : 0;
     for (size_t i = 0; i < n; ++i) {
         gui_entry_t *e = (gui_entry_t *) tefstd_vector_at(&g_entries, i);
         if (e && e->cb == cb) {
             tefstd_vector_erase(&g_entries, i, NULL);
             TEKLOG_DEBUG("gui: draw callback removed (%zu)", tefstd_vector_size(&g_entries));
-            return;
+            break;
         }
     }
+    mtx_unlock(&g_entries_lock);
 }
 
 /* ------------------------------------------------------------------ */
@@ -776,15 +798,26 @@ static void draw_menu_version(const tef_gui_frame_t *frame, void *user) {
 }
 #endif
 
+#if defined(__ANDROID__)
+static patch_handle_t m_setup_ui;
+
+static bool setup_ui(bool enabled) {
+    void *args[] = { &enabled };
+    return m_setup_ui && patchlib_method_invoke_args(m_setup_ui, NULL, NULL, args);
+}
+#endif
+
 static void frame_postfix(patch_handle_t this, void **args, void *result,
                           const patch_method_signature_t *sig) {
     (void) this; (void) args; (void) result; (void) sig;
     if (g_in_draw) return;
-    if (!g_entries_ready || f_sprite_batch == PATCH_NULL) {
+    if (!g_entries_lock_ready || f_sprite_batch == PATCH_NULL) {
         terraria_gui_end_frame_cleanup();
         return;
     }
-    const size_t n_entries = tefstd_vector_size(&g_entries);
+    mtx_lock(&g_entries_lock);
+    const size_t n_entries = g_entries_ready ? tefstd_vector_size(&g_entries) : 0;
+    mtx_unlock(&g_entries_lock);
     if (n_entries == 0) {
         terraria_gui_end_frame_cleanup();
         return;
@@ -804,6 +837,10 @@ static void frame_postfix(patch_handle_t this, void **args, void *result,
         return;
     }
 
+#if defined(__ANDROID__)
+    /* Draw结束时游戏已恢复世界相机。画布与Cursor必须使用同一套UI坐标。 */
+    const bool entered_ui = setup_ui(true);
+#endif
     g_frame.screen_w = read_stat_int(a_screen_w, m_get_screen_w, 0);
     g_frame.screen_h = read_stat_int(a_screen_h, m_get_screen_h, 0);
     g_frame.game_menu = read_stat_bool(a_game_menu, m_get_game_menu);
@@ -813,8 +850,7 @@ static void frame_postfix(patch_handle_t this, void **args, void *result,
     g_frame.mouse_x = (float) read_stat_int(a_mouse_x, m_get_mouse_x, 0);
     g_frame.mouse_y = (float) read_stat_int(a_mouse_y, m_get_mouse_y, 0);
     g_frame.mouse_down = read_stat_bool(a_mouse_left, m_get_mouse_left);
-    g_frame.mouse_pressed = read_stat_bool(a_mouse_left_release, m_get_mouse_left_release) &&
-                            !g_prev_mouse_down;
+    g_frame.mouse_pressed = g_frame.mouse_down && !g_prev_mouse_down;
     g_prev_mouse_down = g_frame.mouse_down;
 
     /* 取一次 AlphaBlend 实例 */
@@ -831,17 +867,22 @@ static void frame_postfix(patch_handle_t this, void **args, void *result,
     g_sb = sb;
     g_in_draw = true;
     g_batch_open = false;
-    /* 快照遍历：回调内 add/remove 触发的扩容不影响本轮，且每轮用 at 重新取址 */
-    for (size_t i = 0; i < n_entries; ++i) {
+    /* 卸载时等待正在执行的回调返回，再允许释放插件代码。 */
+    mtx_lock(&g_entries_lock);
+    for (size_t i = 0; g_entries_ready && i < n_entries; ++i) {
         gui_entry_t *e = (gui_entry_t *) tefstd_vector_at(&g_entries, i);
         if (e && e->cb) e->cb(&g_frame, e->user);
     }
+    mtx_unlock(&g_entries_lock);
     if (g_batch_open)
         sb_end();
     g_batch_open = false;
     g_in_draw = false;
     g_sb = NULL;
 
+#if defined(__ANDROID__)
+    if (entered_ui) setup_ui(false);
+#endif
     terraria_gui_end_frame_cleanup();
 }
 
@@ -850,6 +891,15 @@ static void frame_postfix(patch_handle_t this, void **args, void *result,
 /* ------------------------------------------------------------------ */
 
 void terraria_gui_init(void) {
+#if !defined(__ANDROID__)
+    if (!g_entries_lock_ready) {
+        if (mtx_init(&g_entries_lock, mtx_recursive) != thrd_success) {
+            TEKLOG_ERROR("gui: callback mutex initialization failed");
+            return;
+        }
+        g_entries_lock_ready = true;
+    }
+#endif
     t_main = patchlib_type_get_type("Terraria", "Main");
     if (!patchlib_is_valid(t_main)) {
         TEKLOG_ERROR("gui: Terraria.Main not found");
@@ -869,6 +919,13 @@ void terraria_gui_init(void) {
     }
 
     f_sprite_batch = resolve_field(t_main, "spriteBatch");
+#if defined(__ANDROID__)
+    patch_handle_t runner = patchlib_type_get_type("", "XNAUnityRunner");
+    if (runner) {
+        m_setup_ui = patchlib_type_get_method_by_param_count(runner, "SetupRenderingUI", 1);
+        patchlib_free(runner);
+    }
+#endif
 
     a_screen_w = resolve_field(t_main, "screenWidth");
     if (a_screen_w == PATCH_NULL) m_get_screen_w = resolve_getter(t_main, "screenWidth");
@@ -881,9 +938,6 @@ void terraria_gui_init(void) {
     if (a_mouse_y == PATCH_NULL) m_get_mouse_y = resolve_getter(t_main, "mouseY");
     a_mouse_left = resolve_field(t_main, "mouseLeft");
     if (a_mouse_left == PATCH_NULL) m_get_mouse_left = resolve_getter(t_main, "mouseLeft");
-    a_mouse_left_release = resolve_field(t_main, "mouseLeftRelease");
-    if (a_mouse_left_release == PATCH_NULL)
-        m_get_mouse_left_release = resolve_getter(t_main, "mouseLeftRelease");
     a_show_splash = resolve_field(t_main, "showSplash");
     if (a_show_splash == PATCH_NULL)
         m_get_show_splash = resolve_getter(t_main, "showSplash");
@@ -908,24 +962,15 @@ void terraria_gui_init(void) {
         {
             patch_handle_t t_tex = patchlib_type_get_type(
                     "Microsoft.Xna.Framework.Graphics", "Texture2D");
-            patch_handle_t t_vec = patchlib_type_get_type(
-                    "Microsoft.Xna.Framework", "Vector2");
             patch_handle_t t_rect = patchlib_type_get_type(
                     "Microsoft.Xna.Framework", "Rectangle");
             patch_handle_t t_color = patchlib_type_get_type(
                     "Microsoft.Xna.Framework.Graphics", "Color");
-            patch_handle_t t_single = patchlib_type_get_type("System", "Single");
-            patch_handle_t t_effects = patchlib_type_get_type(
-                    "Microsoft.Xna.Framework.Graphics", "SpriteEffects");
-            patch_handle_t types[9] = {t_tex, t_vec, t_rect, t_color, t_single,
-                                       t_vec, t_vec, t_effects, t_single};
-            const char *names[9] = {"texture", "position", "srcRect", "color",
-                                    "rotation", "origin", "scale", "effects",
-                                    "layerDepth"};
-            m_draw_tex = patchlib_type_get_method_by_signature(t_sb, "Draw", 9,
-                                                               types, names);
+            patch_handle_t types[3] = {t_tex, t_rect, t_color};
+            const char *names[3] = {"texture", "destinationRectangle", "color"};
+            m_draw_tex = patchlib_type_get_method_by_signature(t_sb, "Draw", 3, types, names);
             if (!patchlib_is_valid(m_draw_tex))
-                TEKLOG_ERROR("gui: 未找到 9 参数 SpriteBatch.Draw（位置/缩放/颜色会错）");
+                TEKLOG_ERROR("Canvas SpriteBatch.Draw(Texture2D, Rectangle, Color) not found");
         }
 #else
         /* 必须按参数类型取 Draw(Texture2D, Rectangle, Color)：
@@ -1064,9 +1109,13 @@ void terraria_gui_shutdown(void) {
         patchlib_uninstall_hook(g_draw_hook);
         g_draw_hook = PATCH_HOOK_INVALID_ID;
     }
-    if (g_entries_ready) {
-        tefstd_vector_destroy(&g_entries);
-        g_entries_ready = false;
+    if (g_entries_lock_ready) {
+        mtx_lock(&g_entries_lock);
+        if (g_entries_ready) {
+            tefstd_vector_destroy(&g_entries);
+            g_entries_ready = false;
+        }
+        mtx_unlock(&g_entries_lock);
     }
     terraria_gui_end_frame_cleanup();
     if (g_deferred_ready) {

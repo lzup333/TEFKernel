@@ -42,6 +42,8 @@ static patch_handle_t xna_texture2d_create = PATCH_NULL; // Texture2D(UnityEngin
 
 static patch_handle_t xna_texture2d_width = PATCH_NULL; // public readonly int Width;
 static patch_handle_t xna_texture2d_height = PATCH_NULL; // public readonly int Height;
+static patch_handle_t xna_texture2d_texel_width = PATCH_NULL;
+static patch_handle_t xna_texture2d_texel_height = PATCH_NULL;
 
 
 void terraria_texture2d_init(bool is_server) {
@@ -58,6 +60,8 @@ void terraria_texture2d_init(bool is_server) {
     xna_texture2d_create = patchlib_type_get_method_by_param_types(xna_texture2d_class, ".ctor", 1, &unity_texture2d_class);
     xna_texture2d_width = patchlib_type_get_field(xna_texture2d_class, "Width");
     xna_texture2d_height = patchlib_type_get_field(xna_texture2d_class, "Height");
+    xna_texture2d_texel_width = patchlib_type_get_field(xna_texture2d_class, "TexelWidth");
+    xna_texture2d_texel_height = patchlib_type_get_field(xna_texture2d_class, "TexelHeight");
 }
 
 static patch_handle_t create_unity_texture2d(const int width, const int height, const texture_format_t texture_format, const void* data, const size_t data_size) {
@@ -103,9 +107,20 @@ static patch_handle_t create_unity_texture2d(const int width, const int height, 
 }
 
 patch_handle_t terraria_texture2d_create(const int width, const int height, const texture_format_t texture_format, void* data, const size_t data_size) {
+    if (width <= 0 || height <= 0) return PATCH_NULL;
     patch_handle_t unity_texture2d = create_unity_texture2d(width, height, texture_format, data, data_size);
+    if (!patchlib_is_valid(unity_texture2d)) return PATCH_NULL;
     patch_handle_t xna_texture2d = patchlib_type_new_instance(xna_texture2d_class);
+    if (!patchlib_is_valid(xna_texture2d)) return PATCH_NULL;
     ((void(*)(void*, void*))patchlib_method_get_pointer(xna_texture2d_create))(xna_texture2d, unity_texture2d);
+    // Unity贴图包装构造函数只设置纹理尺寸。SpriteBatch的源矩形重载
+    // 还需要每像素的UV步长，否则整张贴图会折叠成一个采样点。
+    if (patchlib_is_valid(xna_texture2d_texel_width) && patchlib_is_valid(xna_texture2d_texel_height)) {
+        float texel_width = 1.0f / (float)width;
+        float texel_height = 1.0f / (float)height;
+        patchlib_field_set_value(xna_texture2d_texel_width, xna_texture2d, &texel_width);
+        patchlib_field_set_value(xna_texture2d_texel_height, xna_texture2d, &texel_height);
+    }
 
     return xna_texture2d;
 }
